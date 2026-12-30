@@ -1,0 +1,33 @@
+[project]
+name = "accue-api"
+version = "0.1.0"
+description = "accue backend: table reconstruction, shot search and physics replay"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "fastapi>=0.170",
+  "uvicorn[standard]>=0.58",
+  "pydantic>=2.14",
+  "python-multipart>=0.0.37",
+  "anthropic>=2.25",
+  "numpy>=2.4",
+  "scipy>=1.17",
+  "opencv-python-headless>=5.1",
+  "pillow>=13.0",
+  "pillow-heif>=1.9",
+  # pooltool 1.0.1 pins a panda3d dev build: install with
+  #   pip install -e . --extra-index-url https://archive.panda3d.org/
+  "pooltool-billiards==1.0.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9.2", "httpx>=0.29"]
+
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["accue*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

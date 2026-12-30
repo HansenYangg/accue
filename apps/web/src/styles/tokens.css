@@ -1,0 +1,30 @@
+/* Design tokens: a sunlit studio. Paper, ink, and one deep aqua accent (the author's site, in daylight). */
+:root {
+  --paper: #f4f1eb;
+  --paper-2: #fbf9f5;
+  --ink: #15130f;
+  --ink-2: #2e2a24;
+  --muted: #5d574e;
+  --faint: #8d867b;
+  --accent: #0f6b84;
+  --accent-2: #0b5568;
+  --glow: rgba(15, 140, 170, 0.32);
+  --gold: #a8731b;
+  --coral: #c4543d;
+  --good: #2f8a57;
+
+  --line: rgba(21, 19, 15, 0.1);
+  --line-strong: rgba(21, 19, 15, 0.18);
+  --glass: linear-gradient(160deg, rgba(255, 255, 255, 0.78), rgba(250, 247, 241, 0.62) 55%);
+  --glass-flat: rgba(250, 247, 241, 0.94);
+  --shadow: 0 30px 80px -34px rgba(48, 36, 18, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+
+  --radius: 26px;
+  --radius-sm: 14px;
+  --font-serif: "Instrument Serif", Georgia, serif;
+  --font-sans: "Geist", system-ui, -apple-system, Segoe UI, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  color-scheme: light;
+}

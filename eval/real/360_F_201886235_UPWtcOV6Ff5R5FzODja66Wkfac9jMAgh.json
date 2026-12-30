@@ -1,0 +1,109 @@
+{
+ "note": "hand-labelled from the image (pixel centres); colour lists = acceptable readings",
+ "balls": [
+  {
+   "u": 130,
+   "v": 115,
+   "kind": "solid",
+   "color": [
+    "yellow"
+   ]
+  },
+  {
+   "u": 108,
+   "v": 132,
+   "kind": "solid",
+   "color": [
+    "purple"
+   ]
+  },
+  {
+   "u": 146,
+   "v": 152,
+   "kind": "stripe",
+   "color": [
+    "orange"
+   ]
+  },
+  {
+   "u": 131,
+   "v": 195,
+   "kind": "8",
+   "color": null
+  },
+  {
+   "u": 175,
+   "v": 195,
+   "kind": "stripe",
+   "color": [
+    "blue"
+   ]
+  },
+  {
+   "u": 97,
+   "v": 218,
+   "kind": "stripe",
+   "color": [
+    "red",
+    "maroon"
+   ]
+  },
+  {
+   "u": 150,
+   "v": 217,
+   "kind": "solid",
+   "color": [
+    "orange"
+   ]
+  },
+  {
+   "u": 98,
+   "v": 261,
+   "kind": "solid",
+   "color": [
+    "blue"
+   ]
+  },
+  {
+   "u": 216,
+   "v": 235,
+   "kind": "stripe",
+   "color": [
+    "green"
+   ]
+  },
+  {
+   "u": 322,
+   "v": 252,
+   "kind": "solid",
+   "color": [
+    "red",
+    "maroon"
+   ]
+  },
+  {
+   "u": 398,
+   "v": 227,
+   "kind": "cue",
+   "color": null
+  },
+  {
+   "u": 402,
+   "v": 111,
+   "kind": "solid",
+   "color": [
+    "red",
+    "maroon"
+   ]
+  },
+  {
+   "u": 437,
+   "v": 261,
+   "kind": "stripe",
+   "color": [
+    "red",
+    "maroon"
+   ]
+  }
+ ]
+}

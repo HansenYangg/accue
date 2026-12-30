@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f4f1eb" />
+    <meta name="description" content="accue: upload a photo of your pool table, get the best shot and exactly how to hit it." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap"
+      rel="stylesheet"
+    />
+    <title>accue</title>
+    <style>
+      /* boot screen: painted before any JS, removed once the 3D stage renders */
+      html, body { margin: 0; background: #f4f1eb; }
+      #boot { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: #f4f1eb;
+        transition: opacity 0.9s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.9s; }
+      #boot.gone { opacity: 0; visibility: hidden; }
+      #boot .mark { font: 400 56px/1 "Instrument Serif", Georgia, serif; color: #15130f; letter-spacing: -0.02em; }
+      #boot .mark em { font-style: italic; color: #0f6b84; }
+      #boot .line { width: 160px; height: 1px; margin: 22px auto 0; background: rgba(21,19,15,0.1); overflow: hidden; position: relative; }
+      #boot .line::after { content: ""; position: absolute; inset: 0; width: 40%;
+        background: linear-gradient(90deg, transparent, #0f6b84, transparent); animation: boot 1.3s cubic-bezier(0.65,0,0.35,1) infinite; }
+      @keyframes boot { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+      @media (prefers-reduced-motion: reduce) { #boot .line::after { animation: none; width: 100%; opacity: 0.4; } }
+    </style>
+  </head>
+  <body>
+    <div id="boot" aria-hidden="true"><div><div class="mark">ac<em>cue</em></div><div class="line"></div></div></div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

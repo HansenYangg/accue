@@ -1,0 +1,57 @@
+{
+ "note": "hand-labelled from the image (pixel centres); colour lists = acceptable readings",
+ "balls": [
+  {
+   "u": 381,
+   "v": 340,
+   "kind": "stripe",
+   "color": [
+    "red"
+   ]
+  },
+  {
+   "u": 473,
+   "v": 392,
+   "kind": "cue",
+   "color": null
+  },
+  {
+   "u": 837,
+   "v": 375,
+   "kind": "8",
+   "color": null
+  },
+  {
+   "u": 1161,
+   "v": 429,
+   "kind": "stripe",
+   "color": [
+    "green"
+   ]
+  },
+  {
+   "u": 1114,
+   "v": 506,
+   "kind": "solid",
+   "color": [
+    "yellow"
+   ]
+  },
+  {
+   "u": 697,
+   "v": 615,
+   "kind": "solid",
+   "color": [
+    "red"
+   ]
+  },
+  {
+   "u": 292,
+   "v": 575,
+   "kind": "stripe",
+   "color": [
+    "blue"
+   ]
+  }
+ ]
+}
