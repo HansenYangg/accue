@@ -14,7 +14,9 @@ async function handle<T>(res: Response): Promise<T> {
   if (res.ok) return (await res.json()) as T
   let code = 'server_error'
   let message =
-    res.status === 502 || res.status === 503 || res.status === 504
+    res.status === 404 || res.status === 405
+      ? "The analysis server isn't connected to this site yet."
+      : res.status === 502 || res.status === 503 || res.status === 504
       ? "The analysis server isn't responding right now (it may be restarting). Give it a few seconds and try again."
       : res.status === 413
         ? 'That image is too large to upload. Try a smaller screenshot or photo.'
@@ -33,6 +35,10 @@ async function handle<T>(res: Response): Promise<T> {
   throw new ApiError(code, message, imageIndex)
 }
 
+/** Where the analysis server lives. Empty = same origin (local dev, via Vite's /api proxy).
+ *  In production set VITE_API_URL (e.g. https://you-accue.hf.space) in the host's env vars. */
+const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
+
 const TIMEOUT_MS = 180_000 // the hardest positions take ~30 s; anything near this means the server is stuck
 
 async function request<T>(input: string, init: RequestInit): Promise<T> {
@@ -44,7 +50,7 @@ async function request<T>(input: string, init: RequestInit): Promise<T> {
   outer?.addEventListener('abort', onOuter)
   let res: Response
   try {
-    res = await fetch(input, { ...init, signal: timer.signal })
+    res = await fetch(API_BASE + input, { ...init, signal: timer.signal })
   } catch (e) {
     if (outer?.aborted) throw e // cancelled by the app (a newer request replaced this one)
     if (timer.signal.aborted) {

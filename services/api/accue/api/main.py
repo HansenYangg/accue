@@ -31,7 +31,9 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="accue", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.environ.get("ACCUE_CORS", "http://localhost:5173,http://127.0.0.1:5173").split(","),
+    allow_origins=[o.strip() for o in os.environ.get("ACCUE_CORS", "http://localhost:5173,http://127.0.0.1:5173").split(",")],
+    # e.g. ACCUE_CORS_REGEX=https://accue(-[a-z0-9-]+)?\.vercel\.app to also allow Vercel preview deploys
+    allow_origin_regex=os.environ.get("ACCUE_CORS_REGEX") or None,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
@@ -100,3 +102,12 @@ async def reconstruct_endpoint(
         except (ValueError, AssertionError) as e:
             raise VisionError("bad_corners", "Corner data couldn't be read.") from e
     return await run_in_threadpool(reconstruct, blobs, manual)
+
+
+# Production: serve the built website from this same server (one app, one address, like local dev).
+# Set ACCUE_STATIC to the Vite build folder (apps/web/dist); unset in dev, where Vite serves it.
+_static = os.environ.get("ACCUE_STATIC")
+if _static and os.path.isdir(_static):
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/", StaticFiles(directory=_static, html=True), name="web")
