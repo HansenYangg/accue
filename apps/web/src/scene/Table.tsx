@@ -2,7 +2,7 @@ import { useTexture } from '@react-three/drei'
 import { useLayoutEffect, useMemo } from 'react'
 import * as THREE from 'three'
 import { TABLE_DIMS, type TableSize } from '../api/types'
-import type { WoodKind } from './textures'
+import { mottleTexture, type WoodKind } from './textures'
 
 // Physical dimensions (m). Pocket geometry mirrors pooltool's PocketTableSpecs defaults so
 // what you see matches what the physics engine simulates.
@@ -113,6 +113,62 @@ export type ClothKind = keyof typeof CLOTHS
 export const CLOTH = CLOTHS.tournament.hex
 const LEG_HEIGHT = 0.79 - BODY_DEPTH - 0.01
 
+/**
+ * Real-cloth cues the plain PBR material lacks: the weave normal sampled at two scales (kills
+ * visible tiling, adds nap up close), faint low-frequency dye mottling, and (on the bed) the soft
+ * darkening where the cloth runs under the cushion noses.
+ */
+function clothDetail(m: THREE.MeshPhysicalMaterial, l: number, w: number, bed: boolean) {
+  const mottle = mottleTexture()
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uMottle = { value: mottle }
+    sh.uniforms.uHalf = { value: new THREE.Vector2(l / 2, w / 2) }
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>
+varying vec3 vClothW;`)
+      .replace('#include <fog_vertex>', `#include <fog_vertex>
+vClothW = (modelMatrix * vec4(transformed, 1.0)).xyz;`)
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying vec3 vClothW;
+uniform sampler2D uMottle;
+uniform vec2 uHalf;`)
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        float mot = texture2D(uMottle, vClothW.xz * 0.37).r * 0.6 + texture2D(uMottle, vClothW.xz * 1.9 + 0.3).r * 0.4;
+        diffuseColor.rgb *= 0.95 + 0.1 * mot;
+        ${bed ? `float edge = min(uHalf.x - abs(vClothW.x), uHalf.y - abs(vClothW.z));
+        diffuseColor.rgb *= mix(0.62, 1.0, smoothstep(-0.004, 0.045, edge));` : ''}`,
+      )
+      .replace(
+        'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
+        `vec3 mapN = normalize((texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0) + 0.7 * (texture2D( normalMap, vNormalMapUv * 4.7 + 0.37 ).xyz * 2.0 - 1.0) * vec3(1.0, 1.0, 0.0));`,
+      )
+  }
+  m.customProgramCacheKey = () => (bed ? 'cloth-bed' : 'cloth-cushion')
+}
+
+/**
+ * Surfaces that face downward under a table see shadow, not the bright studio floor. Without this
+ * the rounded underside of the rail catches a thin floor reflection that reads as a dashed line.
+ */
+function underside(m: THREE.MeshPhysicalMaterial) {
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>
+varying float vDownness;`)
+      .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+vDownness = clamp(-normalize(mat3(modelMatrix) * objectNormal).y, 0.0, 1.0);`)
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying float vDownness;`)
+      .replace('#include <opaque_fragment>', `outgoingLight *= mix(1.0, 0.18, smoothstep(0.05, 0.6, vDownness));
+#include <opaque_fragment>`)
+  }
+  m.customProgramCacheKey = () => 'wood-underside'
+}
+
 /** Lacquer tone per species, multiplied over the photographed veneer. */
 const WOOD_TINT: Record<WoodKind, string> = { walnut: '#a07c66', ebony: '#94735f', oak: '#efe2d2' }
 
@@ -173,15 +229,17 @@ export function Table({ size, wood = 'walnut', clothKind = 'tournament' }: { siz
         roughness: 1,
         roughnessMap: tiled(tex.clothRough, rx, ry),
         normalMap: tiled(tex.clothNor, rx, ry),
-        normalScale: new THREE.Vector2(0.45, 0.45),
-        sheen: 0.7,
-        sheenRoughness: 0.55,
+        normalScale: new THREE.Vector2(0.6, 0.6),
+        sheen: 0.85,
+        sheenRoughness: 0.42,
         sheenColor: col.clone().offsetHSL(0, -0.1, 0.18),
         specularIntensity: 0.08,
         envMapIntensity: 0.6,
       })
     const bed = clothMat(l * 9, w * 9, 0)
     const cushion = clothMat(9, 9, -0.02)
+    clothDetail(bed, l, w, true)
+    clothDetail(cushion, l, w, false)
     // lacquered hardwood: real grain, roughness and pores under a glossy clearcoat
     const tint = WOOD_TINT[wood]
     const woodMat = new THREE.MeshPhysicalMaterial({
@@ -192,6 +250,8 @@ export function Table({ size, wood = 'walnut', clothKind = 'tournament' }: { siz
       map: tiled(tex.woodDiff, 2.5, 0.2), roughnessMap: tiled(tex.woodRough, 2.5, 0.2), normalMap: tiled(tex.woodNor, 2.5, 0.2),
       color: new THREE.Color(tint).multiplyScalar(0.85), roughness: 0.75, clearcoat: 0.8, clearcoatRoughness: 0.12,
     })
+    underside(woodMat)
+    underside(body)
     const iron = new THREE.MeshPhysicalMaterial({ color: wood === 'oak' ? '#c9a46a' : '#d4d2cd', metalness: 1, roughness: 0.14, clearcoat: 0.4 })
     const leather = new THREE.MeshPhysicalMaterial({
       map: tiled(tex.leatherDiff, 2, 1), normalMap: tiled(tex.leatherNor, 2, 1), color: '#2a1d14', roughness: 0.6, envMapIntensity: 0.3,

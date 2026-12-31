@@ -197,6 +197,8 @@ class TrajectoryEvent(BaseModel):
     x: float
     y: float
     pocket: str | None = None
+    # exact position of every ball involved at the moment of contact: [id, x, y]
+    pos: list[tuple[int, float, float]] = []
 
 
 class Trajectory(BaseModel):

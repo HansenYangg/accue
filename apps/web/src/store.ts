@@ -368,7 +368,7 @@ export const useStore = create<State>((set, get) => ({
     if (!L || layoutIssues(L).length) return
     inflight?.abort()
     inflight = new AbortController()
-    set({ shotsBusy: true, shotsError: null, step: 'shots', active: 0, guessing: false })
+    set({ shotsBusy: true, shotsError: null, shots: null, step: 'shots', active: 0, guessing: false })
     try {
       const shots = await findShots(
         {

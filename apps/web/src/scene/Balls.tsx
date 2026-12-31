@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { BALL_RADIUS as R, type Ball, type TableSize, type Trajectory } from '../api/types'
 import { fromWorld, tableQuatToWorld, toWorld } from './coords'
+import { pocketCenters } from './Table'
 import { usePlayback } from './playback'
 import { ballShadowTexture, ballTexture } from './textures'
 
@@ -195,12 +196,33 @@ export function EditableBalls({
 
 /* ---------------------------------------------------------------- replay */
 
-function ReplayBall({ ball, size, track, fps }: { ball: Ball; size: TableSize; track?: Trajectory['tracks'][number]; fps: number }) {
+type Key = { t: number; x: number; y: number }
+const NO_KEYS: Key[] = []
+
+function ReplayBall({ ball, size, track, fps, keys }: { ball: Ball; size: TableSize; track?: Trajectory['tracks'][number]; fps: number; keys: Key[] }) {
   const ref = useRef<THREE.Group>(null)
   const meshRef = useRef<THREE.Mesh>(null)
   const mat = useBallMaterial(ball.id, ball.colour)
   const base = useMemo(() => baseQuat(ball.id), [ball.id])
-  const tmp = useMemo(() => ({ qa: new THREE.Quaternion(), qb: new THREE.Quaternion() }), [])
+  const tmp = useMemo(() => ({ qa: new THREE.Quaternion(), qb: new THREE.Quaternion(), axis: new THREE.Vector3() }), [])
+  // how a potted ball enters its pocket: last position and velocity, and the pocket centre
+  const drop = useMemo(() => {
+    const fr = track?.frames
+    if (!track?.pocket || !fr || fr.length < 2) return null
+    const pk = pocketCenters(size)[track.pocket]
+    if (!pk) return null
+    const L1 = fr[fr.length - 1]
+    const L0 = fr[fr.length - 2]
+    let vx = (L1[0] - L0[0]) * fps
+    let vy = (L1[1] - L0[1]) * fps
+    const sp = Math.hypot(vx, vy)
+    if (sp > 4) {
+      vx *= 4 / sp // guard against a sampling jump; real entry speeds are well under this
+      vy *= 4 / sp
+    }
+    // world-space roll axis: table (x, y) maps to world (Z, X)
+    return { x0: L1[0], y0: L1[1], vx, vy, cx: pk.c[0], cy: pk.c[1], spin: Math.hypot(vx, vy) / R }
+  }, [track, size, fps])
 
   useFrame(() => {
     const g = ref.current
@@ -220,20 +242,46 @@ function ReplayBall({ ball, size, track, fps }: { ball: Ball; size: TableSize; t
     const a = f - i0
     const A = frames[i0]
     const B = frames[i1]
-    const x = A[0] + (B[0] - A[0]) * a
-    const y = A[1] + (B[1] - A[1]) * a
-    let z = R
-    let scale = 1
-    if (track?.pocketed_at != null && t > track.pocketed_at) {
-      const k = Math.min(1, (t - track.pocketed_at) / 0.35)
-      z = R - k * 0.09
-      scale = 1 - k * 0.6
-      g.visible = k < 1
-    } else {
-      g.visible = true
+    let x = A[0] + (B[0] - A[0]) * a
+    let y = A[1] + (B[1] - A[1]) * a
+    // pass exactly through any contact between these two samples, so the ball visibly touches
+    // the cushion or ball it bounces off (a straight line between samples cuts the corner)
+    const ta = i0 / fps
+    const tb = i1 / fps
+    for (const k of keys) {
+      if (k.t <= ta || k.t >= tb) continue
+      if (t <= k.t) {
+        const u = (t - ta) / (k.t - ta)
+        x = A[0] + (k.x - A[0]) * u
+        y = A[1] + (k.y - A[1]) * u
+      } else {
+        const u = (t - k.t) / (tb - k.t)
+        x = k.x + (B[0] - k.x) * u
+        y = k.y + (B[1] - k.y) * u
+      }
+      break
     }
-    g.position.set(...toWorld(x, y, z, size))
+    let z = R
+    const scale = 1
+    g.visible = true
+    if (track?.pocketed_at != null && t > track.pocketed_at && drop) {
+      // keep the ball's momentum, curve it toward the pocket centre and let gravity take it
+      const s_ = t - track.pocketed_at
+      const k = 1 - Math.exp(-s_ / 0.05) // the pocket's back wall stops it: steer into the centre
+      const mx = drop.x0 + drop.vx * Math.min(s_, 0.05)
+      const my = drop.y0 + drop.vy * Math.min(s_, 0.05)
+      x = mx + (drop.cx - mx) * k
+      y = my + (drop.cy - my) * k
+      z = R - 0.5 * 9.81 * s_ * s_ - 0.25 * s_ // gravity, plus the small dip of rolling off the edge
+      g.visible = z > -0.14
+    }    g.position.set(...toWorld(x, y, z, size))
     g.scale.setScalar(scale)
+    if (track?.pocketed_at != null && t > track.pocketed_at && drop) {
+      // keep rolling as it drops
+      tmp.qa.setFromAxisAngle(tmp.axis.set(drop.vx, 0, -drop.vy).normalize(), (t - track.pocketed_at) * drop.spin)
+      m.quaternion.copy(tmp.qa).multiply(tmp.qb.copy(m.quaternion))
+      return
+    }
     tableQuatToWorld(A.slice(2), tmp.qa)
     tableQuatToWorld(B.slice(2), tmp.qb)
     tmp.qa.slerp(tmp.qb, a)
@@ -250,10 +298,22 @@ function ReplayBall({ ball, size, track, fps }: { ball: Ball; size: TableSize; t
 
 export function ReplayBalls({ balls, size, trajectory }: { balls: Ball[]; size: TableSize; trajectory: Trajectory | null }) {
   const tracks = useMemo(() => new Map((trajectory?.tracks ?? []).map((t) => [t.id, t])), [trajectory])
+  // exact contact positions per ball, from the simulator's collision events
+  const keys = useMemo(() => {
+    const m = new Map<number, Key[]>()
+    for (const e of trajectory?.events ?? []) {
+      if (e.kind === 'cue' || e.kind === 'pocket') continue
+      for (const [id, x, y] of (e as { pos?: [number, number, number][] }).pos ?? []) {
+        if (!m.has(id)) m.set(id, [])
+        m.get(id)!.push({ t: e.t, x, y })
+      }
+    }
+    return m
+  }, [trajectory])
   return (
     <group>
       {balls.map((b) => (
-        <ReplayBall key={b.id} ball={b} size={size} track={tracks.get(b.id)} fps={trajectory?.fps ?? 60} />
+        <ReplayBall key={b.id} ball={b} size={size} track={tracks.get(b.id)} fps={trajectory?.fps ?? 60} keys={keys.get(b.id) ?? NO_KEYS} />
       ))}
     </group>
   )

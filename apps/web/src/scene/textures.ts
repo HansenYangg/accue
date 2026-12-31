@@ -286,3 +286,46 @@ export function ballShadowTexture(): THREE.Texture {
   cache.set('ball-shadow', tex)
   return tex
 }
+
+/** Smooth tileable value noise (dye and brushing variation in the cloth). */
+export function mottleTexture(): THREE.Texture {
+  const hit = cache.get('mottle')
+  if (hit) return hit
+  const S = 256
+  const [c, g] = canvas(S, S)
+  const img = g.createImageData(S, S)
+  const rand = rng(23)
+  const grid = (n: number) => Array.from({ length: n * n }, () => rand())
+  const octaves = [
+    { n: 4, a: 0.5 },
+    { n: 8, a: 0.3 },
+    { n: 16, a: 0.2 },
+  ].map((o) => ({ ...o, v: grid(o.n) }))
+  const smooth = (t: number) => t * t * (3 - 2 * t)
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      let v = 0
+      for (const o of octaves) {
+        const fx = (x / S) * o.n
+        const fy = (y / S) * o.n
+        const x0 = Math.floor(fx) % o.n
+        const y0 = Math.floor(fy) % o.n
+        const x1 = (x0 + 1) % o.n
+        const y1 = (y0 + 1) % o.n
+        const sx = smooth(fx - Math.floor(fx))
+        const sy = smooth(fy - Math.floor(fy))
+        const a = o.v[y0 * o.n + x0] + (o.v[y0 * o.n + x1] - o.v[y0 * o.n + x0]) * sx
+        const b = o.v[y1 * o.n + x0] + (o.v[y1 * o.n + x1] - o.v[y1 * o.n + x0]) * sx
+        v += (a + (b - a) * sy) * o.a
+      }
+      const i = (y * S + x) * 4
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = v * 255
+      img.data[i + 3] = 255
+    }
+  }
+  g.putImageData(img, 0, 0)
+  const tex = new THREE.CanvasTexture(c)
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping
+  cache.set('mottle', tex)
+  return tex
+}

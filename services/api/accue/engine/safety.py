@@ -59,7 +59,7 @@ def opponent_ease(final: Layout, opp: PlayerGroup, size: str) -> float:
             second = e
         # even with no pot, an easy *hit* on a legal ball lets them play safe back
     hittable = any(g.path_clear(cue, final[t], [p for i, p in final.items() if i not in (0, t)]) for t in targets)
-    return min(1.0, best + 0.25 * second + (0.0 if hittable else -0.05))
+    return max(0.0, min(1.0, best + 0.25 * second + (0.0 if hittable else -0.05)))
 
 
 def _aims(cue: g.Vec, obj: g.Vec, others: list[g.Vec], width: float, length: float) -> list[tuple[float, str, float]]:
@@ -101,18 +101,29 @@ def safety_job(layout: Layout, size: str, target: int, on_table: list[int], grou
     cue, obj = layout[0], layout[target]
     others = [p for i, p in layout.items() if i not in (0, target)]
     out = []
-    for phi, route, thick in _aims(cue, obj, others, width, length):
-        for a, b in SAFETY_TIPS:
-            sim = simulate_shot(layout, size, phi, v0, a, b)
-            o = RULES.judge(ctx, target, "", sim)
-            if o.foul or o.game_result == "loss" or sim.first_contact not in RULES.legal_targets(ctx):
-                continue
-            own_potted = [p for p in sim.potted if p != 0 and p in RULES.legal_targets(ctx)]
-            if own_potted:
-                continue  # that's a pot, the pot search covers it
-            ease = opponent_ease(sim.final, opp, size)
-            out.append({"phi": phi, "v0": v0, "a": a, "b": b, "theta": 0.0, "target": target,
-                        "route": route, "thick": thick, "ease": ease, "cue_final": sim.final.get(0)})
+    legal = RULES.legal_targets(ctx)
+
+    def stroke(phi: float, route: str, thick: float, a: float, b: float) -> dict | None:
+        sim = simulate_shot(layout, size, phi, v0, a, b)
+        o = RULES.judge(ctx, target, "", sim)
+        if o.foul or o.game_result == "loss" or sim.first_contact not in legal:
+            return None
+        if any(p != 0 and p in legal for p in sim.potted):
+            return None  # that's a pot, the pot search covers it
+        return {"phi": phi, "v0": v0, "a": a, "b": b, "theta": 0.0, "target": target, "route": route,
+                "thick": thick, "ease": opponent_ease(sim.final, opp, size), "cue_final": sim.final.get(0)}
+
+    # coarse to fine: every aim with a centre-ball hit, then spin on the most promising aims. When
+    # centre ball barely works (hidden balls: kicks that need spin), spin is tried on every aim.
+    aims = _aims(cue, obj, others, width, length)
+    centre = [(v, aim) for aim in aims if (v := stroke(*aim, 0.0, 0.0))]
+    out.extend(v for v, _ in centre)
+    centre.sort(key=lambda va: va[0]["ease"] + 0.2 * abs(va[0]["thick"]))
+    spin_aims = [aim for _, aim in centre[:3]] if len(centre) >= 3 else aims
+    for aim in spin_aims:
+        for a, b in SAFETY_TIPS[1:]:
+            if (v := stroke(*aim, a, b)):
+                out.append(v)
     out.sort(key=lambda v: v["ease"] + 0.2 * abs(v["thick"]))  # thin hits are fragile
     return out[:4]
 

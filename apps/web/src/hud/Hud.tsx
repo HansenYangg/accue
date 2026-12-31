@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ballColor, ballName, capitalize, type PlayerGroup, type Shot, type TableSize } from '../api/types'
 import { PhotoOverlay } from '../features/verify/PhotoOverlay'
-import { PRE_ROLL, usePlayback } from '../scene/playback'
+import { PRE_ROLL, soundTrack, usePlayback } from '../scene/playback'
 import { layoutIssues, legalTargets, useStore } from '../store'
 import { SpeedGauge, StrikeDiagram } from '../ui/StrikeDiagram'
 import { CursorRing, Reveal, useMagnetic } from './motion'
@@ -204,7 +204,8 @@ function WhyText({ text }: { text: string }) {
 }
 
 function ViewToggle() {
-  const { view, set } = usePlayback()
+  const view = usePlayback((p) => p.view)
+  const set = usePlayback((p) => p.set)
   return (
     <button className="slow" onClick={() => set({ view: view === 'behind' ? 'above' : 'behind' })} title="Camera">
       {view === 'behind' ? 'overhead' : 'behind cue'}
@@ -213,7 +214,8 @@ function ViewToggle() {
 }
 
 function SoundToggle() {
-  const { sound, set } = usePlayback()
+  const sound = usePlayback((p) => p.sound)
+  const set = usePlayback((p) => p.set)
   return (
     <button className={`slow ${sound ? 'on' : ''}`} onClick={() => set({ sound: !sound })} aria-label={sound ? 'Mute' : 'Sound on'} title={sound ? 'Mute' : 'Sound on'}>
       {sound ? '♪' : '♪̸'}
@@ -221,10 +223,45 @@ function SoundToggle() {
   )
 }
 
+/** Scrub bar driven straight from the replay clock (no React render per frame). */
+function Scrubber() {
+  const ref = useRef<HTMLInputElement>(null)
+  const duration = usePlayback((p) => p.duration)
+  useEffect(
+    () =>
+      usePlayback.subscribe((p) => {
+        if (ref.current && document.activeElement !== ref.current) ref.current.value = String(Math.max(0, p.t))
+      }),
+    [],
+  )
+  return (
+    <input ref={ref} type="range" min={0} max={duration} step={0.001} defaultValue={0}
+      onChange={(e) => usePlayback.getState().set({ t: Number(e.target.value), playing: false })} aria-label="Scrub" />
+  )
+}
+
+function ReplayControls() {
+  const playing = usePlayback((p) => p.playing)
+  const speed = usePlayback((p) => p.speed)
+  const done = usePlayback((p) => p.t >= p.duration && p.t > 0)
+  const set = usePlayback((p) => p.set)
+  return (
+    <div className="replay-row">
+      <button className="play" onClick={() => set({ playing: !playing, t: done ? -PRE_ROLL : usePlayback.getState().t })} aria-label={playing ? 'Pause' : 'Play'}>
+        {playing ? '❚❚' : done ? '↺' : '▶'}
+      </button>
+      <Scrubber />
+      <button className={`slow ${speed < 1 ? 'on' : ''}`} onClick={() => set({ speed: speed < 1 ? 1 : 0.35 })}>
+        slow-mo
+      </button>
+      <ViewToggle />
+      <SoundToggle />
+    </div>
+  )
+}
+
 function ShotCard({ shot }: { shot: Shot }) {
-  const { t, duration, playing, speed, set } = usePlayback()
   const colourOf = useColourOf()
-  const done = t >= duration && t > 0
   const safety = shot.type === 'safety'
   return (
     <aside className="card">
@@ -263,18 +300,13 @@ function ShotCard({ shot }: { shot: Shot }) {
           </dd>
         </dl>
       </div>
-      <WhyText text={shot.explanation} />
-      <div className="replay-row">
-        <button className="play" onClick={() => set({ playing: !playing, t: done ? -PRE_ROLL : t })} aria-label={playing ? 'Pause' : 'Play'}>
-          {playing ? '❚❚' : done ? '↺' : '▶'}
-        </button>
-        <input type="range" min={0} max={duration} step={0.001} value={Math.max(0, t)} onChange={(e) => set({ t: Number(e.target.value), playing: false })} aria-label="Scrub" />
-        <button className={`slow ${speed < 1 ? 'on' : ''}`} onClick={() => set({ speed: speed < 1 ? 1 : 0.35 })}>
-          slow-mo
-        </button>
-        <ViewToggle />
-        <SoundToggle />
+      <div className="legend" aria-hidden="true">
+        <span><i className="lg-shot" />shot</span>
+        {!safety && <span><i className="lg-obj" />object ball</span>}
+        <span><i className="lg-cue" />cue ball after</span>
       </div>
+      <WhyText text={shot.explanation} />
+      <ReplayControls />
     </aside>
   )
 }
@@ -314,6 +346,25 @@ function Verdict() {
   )
 }
 
+/** What the engine is doing, so a long search in a hard position never looks like a hang. */
+function BusyStatus() {
+  const [secs, setSecs] = useState(0)
+  useEffect(() => {
+    const t0 = performance.now()
+    const id = setInterval(() => setSecs((performance.now() - t0) / 1000), 500)
+    return () => clearInterval(id)
+  }, [])
+  const msg =
+    secs < 6 ? 'Simulating thousands of strokes…'
+      : secs < 16 ? 'Tricky position: trying kicks, banks and combinations…'
+        : 'Hard position: sweeping every angle and spin for anything that works…'
+  return (
+    <div className="pill-status" role="status">
+      <span className="spin" /> {msg}
+    </div>
+  )
+}
+
 function ShotsHud() {
   const { shots, shotsBusy, shotsError, active, setActive, goto, runShots, guessing } = useStore()
   const colourOf = useColourOf()
@@ -322,7 +373,7 @@ function ShotsHud() {
     if (!shot) return
     usePlayback.getState().set({
       t: -PRE_ROLL, duration: shot.trajectory.duration, playing: false, speed: 1,
-      events: [{ t: 0, kind: 'cue' }, ...shot.trajectory.events.filter((e) => e.kind !== 'cue').map((e) => ({ t: e.t, kind: e.kind }))],
+      ...soundTrack(shot),
     })
     const id = setTimeout(() => usePlayback.getState().set({ playing: true }), 1100) // as the camera settles
     return () => clearTimeout(id)
@@ -341,7 +392,7 @@ function ShotsHud() {
         ← Edit layout
       </button>
       <Verdict />
-      {shotsBusy && <div className="pill-status"><span className="spin" /> Simulating thousands of strokes…</div>}
+      {shotsBusy && <BusyStatus />}
       {shotsError && (
         <div className="pill-status err">
           {shotsError.message} <button onClick={() => runShots()}>Retry</button>

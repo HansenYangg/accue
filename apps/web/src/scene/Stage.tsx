@@ -9,10 +9,11 @@ import { toWorld } from './coords'
 import { EditLayer, trayZ } from './EditLayer'
 import { GuessLayer } from './GuessLayer'
 import { ShotOverlay } from './Overlays'
-import { rampFactor, usePlayback } from './playback'
-import { playImpact } from './sound'
+import { usePlayback } from './playback'
+import { playImpact, setRolling } from './sound'
 import { CueStick } from './CueStick'
 import { Room } from './Room'
+import { SearchViz } from './SearchViz'
 import { CUSHION_W, RAIL_W, Table } from './Table'
 
 export type Mood = 'hero' | 'top' | 'shot'
@@ -21,6 +22,20 @@ export type Mood = 'hero' | 'top' | 'shot'
 const PIN_HIGH = import.meta.env.DEV && typeof location !== 'undefined' && location.search.includes('hq')
 
 const UP = new THREE.Vector3(0, 1, 0)
+
+/** Unity-style SmoothDamp on a vector (critically damped spring), in place. */
+function smoothDamp(cur: THREE.Vector3, target: THREE.Vector3, vel: THREE.Vector3, smoothTime: number, dt: number) {
+  const omega = 2 / smoothTime
+  const step = Math.min(dt, 0.25) // stable for big steps too (slow devices still finish the move)
+  const x = omega * step
+  const exp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
+  for (const k of ['x', 'y', 'z'] as const) {
+    const change = cur[k] - target[k]
+    const temp = (vel[k] + omega * change) * step
+    vel[k] = (vel[k] - omega * temp) * exp
+    cur[k] = target[k] + (change + temp) * exp
+  }
+}
 // dev-only switches for profiling (?aa0, ?noshadow)
 const Q = import.meta.env.DEV && typeof location !== 'undefined' ? new URLSearchParams(location.search) : new URLSearchParams()
 
@@ -81,7 +96,8 @@ function Rig({ mood, size, balls, shot }: { mood: Mood; size: TableSize; balls: 
   const pos = useMemo(() => new THREE.Vector3(), [])
   const target = useMemo(() => new THREE.Vector3(), [])
   const look = useMemo(() => new THREE.Vector3(), [])
-  const tmp = useMemo(() => ({ right: new THREE.Vector3(), c: new THREE.Vector3(), g: new THREE.Vector3(), dir: new THREE.Vector3() }), [])
+  const tmp = useMemo(() => ({ right: new THREE.Vector3(), c: new THREE.Vector3(), g: new THREE.Vector3(), dir: new THREE.Vector3(), upT: new THREE.Vector3() }), [])
+  const vel = useMemo(() => ({ pos: new THREE.Vector3(), look: new THREE.Vector3(), up: new THREE.Vector3() }), [])
 
   useFrame(({ clock }, dt) => {
     const key = `${mood}|${shot?.rank ?? ''}|${size}|${view.width}x${view.height}`
@@ -133,25 +149,41 @@ function Rig({ mood, size, balls, shot }: { mood: Mood; size: TableSize; balls: 
         const c = tmp.c.set(...toWorld(cue.x, cue.y, R, size))
         const g = tmp.g.set(...toWorld(shot.cues.ghost_ball[0], shot.cues.ghost_ball[1], R, size))
         const dir = tmp.dir.copy(g).sub(c).setY(0).normalize()
-        const back = aspect < 0.9 ? 1.6 : 1.05 // phones: pull back so the shot fits above the card
-        pos.copy(c).addScaledVector(dir, -back).setY(aspect < 0.9 ? 1.05 : 0.62)
-        target.copy(c).addScaledVector(dir, 0.55).setY(0)
+        const phone = aspect < 0.9
+        const back = phone ? 1.9 : 1.05 // phones: pull back so the shot fits above the card
+        pos.copy(c).addScaledVector(dir, -back).setY(phone ? 1.7 : 0.62)
+        // phones: look below the shot so it sits in the upper half of the screen, clear of the card
+        target.copy(c).addScaledVector(dir, phone ? 0.2 : 0.55).setY(phone ? -0.42 : 0)
       }
     }
     const orbiting = mood === 'hero' && !(REDUCED_MOTION || useStore.getState().softwareGL)
     if (orbiting || !settled.current) {
       demand.until = Math.max(demand.until, performance.now() + 60) // keep frames coming while the camera moves
-      const k = useStore.getState().softwareGL ? 1 : mood === 'hero' ? 1 - Math.exp(-dt * 1.5) : 1 - Math.exp(-dt * 2.6)
-      camera.position.lerp(pos, k)
-      look.lerp(target, k)
-      camera.up.set(0, 1, 0)
+      const upTarget = tmp.upT.set(0, 1, 0)
       if (mood === 'top') {
-        if (aspect < 0.9) camera.up.set(-1, 0, 0)
-        else camera.up.set(0, 0, -1)
+        if (aspect < 0.9) upTarget.set(-1, 0, 0)
+        else upTarget.set(0, 0, -1)
+      }
+      if (useStore.getState().softwareGL) {
+        camera.position.copy(pos)
+        look.copy(target)
+        camera.up.copy(upTarget)
+      } else if (orbiting) {
+        const k = 1 - Math.exp(-dt * 1.5)
+        camera.position.lerp(pos, k)
+        look.lerp(target, k)
+        camera.up.copy(upTarget)
+      } else {
+        // critically damped spring: eases in and out, never overshoots (no first-frame jolt)
+        const T = 0.55
+        smoothDamp(camera.position, pos, vel.pos, T, dt)
+        smoothDamp(look, target, vel.look, T, dt)
+        smoothDamp(camera.up, upTarget, vel.up, T * 0.8, dt)
+        camera.up.normalize()
       }
       if (controls.current) controls.current.target.copy(look)
       camera.lookAt(look)
-      if (!orbiting && camera.position.distanceTo(pos) < 0.003) settled.current = true
+      if (!orbiting && camera.position.distanceTo(pos) < 0.002 && vel.pos.lengthSq() < 1e-6) settled.current = true
     }
   })
 
@@ -236,27 +268,33 @@ function BootGate() {
 }
 
 function ReplayClock() {
+  const wasPlaying = useRef(false)
   useFrame((_, dt) => {
     const p = usePlayback.getState()
-    if (!p.playing) return
-    // bullet-time around impacts at normal speed; slow-mo stays constant
-    const ramp = p.speed >= 1 ? rampFactor(p.t, p.events) : 1
-    const t0 = p.t
-    const t = Math.min(p.duration, t0 + Math.min(dt, 0.05) * p.speed * ramp)
-    if (p.sound) {
-      for (const e of p.events) if (t0 < e.t && e.t <= t) playImpact(e.kind)
+    if (!p.playing) {
+      if (wasPlaying.current) setRolling(0)
+      wasPlaying.current = false
+      return
     }
+    wasPlaying.current = true
+    // true physical time (scaled only by the slow-mo toggle): no remapping, so balls decelerate naturally
+    const t0 = p.t
+    const t = Math.min(p.duration, t0 + Math.min(dt, 0.05) * p.speed)
+    if (p.sound) {
+      for (const e of p.events) if (t0 < e.t && e.t <= t) playImpact(e.kind, e.strength)
+      setRolling(p.roll[Math.floor(Math.max(0, t) * p.rollFps)] ?? 0)
+    } else setRolling(0)
     p.set({ t, playing: t < p.duration })
   })
   return null
 }
 
 function ShotLayer({ shot, balls, size }: { shot: Shot; balls: Ball[]; size: TableSize }) {
-  const t = usePlayback((s) => s.t)
+  const started = usePlayback((s) => s.t > 0.02) // re-renders only when this flips, not every frame
   return (
     <>
       <ReplayBalls balls={balls} size={size} trajectory={shot.trajectory} />
-      <ShotOverlay shot={shot} balls={balls} size={size} dim={t > 0.02} />
+      <ShotOverlay shot={shot} balls={balls} size={size} dim={started} />
       <CueStick shot={shot} balls={balls} size={size} />
     </>
   )
@@ -321,6 +359,7 @@ export function Stage() {
       {s.step === 'shots' && s.layout && !s.guessing && (shot ? <ShotLayer shot={shot} balls={balls} size={size} /> : (
         <ReplayBalls balls={balls} size={size} trajectory={null} />
       ))}
+      {s.step === 'shots' && s.layout && s.shotsBusy && <SearchViz balls={balls} size={size} />}
       <ReplayClock />
       <BootGate />
       </Suspense>

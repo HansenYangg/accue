@@ -53,6 +53,17 @@ async def _vision(_: Request, exc: VisionError):
     return _error(422, exc.code, exc.message, image_index=exc.image_index)
 
 
+@app.exception_handler(Exception)
+async def _unexpected(_: Request, exc: Exception):
+    """Anything unforeseen: log it with the traceback, and give the user a clear, honest message
+    instead of a bare 500."""
+    logging.getLogger("accue").exception("unhandled error")
+    if isinstance(exc, MemoryError):
+        return _error(503, "busy", "The server is out of memory right now. Please try again in a moment.")
+    return _error(500, "internal", "Something went wrong on our side while working this out. Please try again; "
+                  "if it keeps happening, nudge a ball slightly and retry.")
+
+
 @app.get("/api/health")
 def health() -> dict:
     return {"ok": True}

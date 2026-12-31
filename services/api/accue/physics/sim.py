@@ -57,6 +57,9 @@ class SimResult:
     paths: dict[int, list[tuple[float, float, float]]] = field(default_factory=dict)
 
 
+MAX_EVENTS = 400
+
+
 def _build_system(layout: Layout, size: str) -> pt.System:
     balls = {_pt_id(i): pt.Ball.create(_pt_id(i), xy=xy) for i, xy in layout.items()}
     return pt.System(cue=pt.Cue(cue_ball_id="cue"), table=get_table(size), balls=balls)
@@ -66,7 +69,9 @@ def _run(layout: Layout, size: str, phi: float, v0: float, a: float, b: float, t
          t_final: float | None = None) -> pt.System:
     system = _build_system(layout, size)
     system.cue.set_state(V0=v0, phi=phi % 360.0, theta=theta, a=a, b=b)
-    pt.simulate(system, inplace=True, t_final=t_final)
+    # a real shot is 20-60 events; a few noisy strokes (a ball frozen to a rail) make pooltool grind through
+    # thousands of micro-collisions for seconds. Cap it: the outcome is long decided by then.
+    pt.simulate(system, inplace=True, t_final=t_final, max_events=MAX_EVENTS)
     return system
 
 
@@ -172,9 +177,9 @@ def sample_trajectory(
                     q /= np.linalg.norm(q)
             if abs(pos[0] - x0) > 1e-6 or abs(pos[1] - y0) > 1e-6 or np.linalg.norm(w) > 1e-6:
                 moved = True
-            rows.append([round(float(pos[0]), 4), round(float(pos[1]), 4), *[round(float(c), 4) for c in q]])
             if states[k] == pt.constants.pocketed:
-                break
+                break  # pooltool teleports a potted ball into the pocket; the replay animates the drop itself
+            rows.append([round(float(pos[0]), 4), round(float(pos[1]), 4), *[round(float(c), 4) for c in q]])
         if not moved:
             rows = rows[:1]
         tracks.append(
@@ -207,6 +212,8 @@ def sample_trajectory(
         if agent is None:
             continue
         x, y = float(agent.final.state.rvw[0][0]), float(agent.final.state.rvw[0][1])
+        pos = [[_our_id(ag.id), round(float(ag.final.state.rvw[0][0]), 4), round(float(ag.final.state.rvw[0][1]), 4)]
+               for ag in ev.agents if ag.id in system.balls and ag.final is not None]
         events.append(
             {
                 "t": round(float(ev.time), 4),
@@ -215,6 +222,7 @@ def sample_trajectory(
                 "x": round(x, 4),
                 "y": round(y, 4),
                 "pocket": ev.ids[1] if kind == "pocket" else None,
+                "pos": pos,
             }
         )
 

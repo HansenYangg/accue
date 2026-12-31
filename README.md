@@ -20,20 +20,22 @@ eval/            synthetic scene generator, accuracy evaluation, UI smoke test
 | Ball identity | CV + Claude vision | White share in the outer ring separates stripes from solids, and Lab colour gives the number. A Hungarian assignment keeps each ball unique. Low-confidence crops go to Claude on one contact sheet. Claude only ever supplies labels, never positions. |
 | Multiple images | Fusion | Images are aligned allowing for the table's 180° symmetry. Matching balls are combined by inverse-variance weighting. If images show different positions, the response names the ball and image. |
 | Physics | [`pooltool`](https://github.com/ekiefl/pooltool) | Event-based simulator with spin, throw, cushions and pockets. About 10 ms per shot. |
-| Shot search | Grid + secant aim + Monte Carlo | Candidates are **direct pots, one- and two-rail banks, one- and two-rail kicks, combinations and kiss shots**. For each one, it sweeps speed (centre ball first, then spin at the most promising speeds) and solves the aim so the object ball heads for the pocket *centre*. A two-stage Monte Carlo with execution noise for the chosen skill level follows. Score = p(make) × leave quality − scratch and loss risk. The search widens automatically when nothing easy exists. |
+| Shot search | Grid + secant aim + Monte Carlo | Candidates are **direct pots, one- and two-rail banks, one- and two-rail kicks, combinations and kiss shots**. For each one, it sweeps speed (centre ball first, then spin at the most promising speeds) and solves the aim so the object ball heads for the pocket. A two-stage Monte Carlo with realistic execution noise follows. The final picks are then **polished**: a fine sweep finds the full window of aims that pot, the aim moves to its middle (the most forgiving line), and the odds are re-measured with a fresh, larger sample (no winner's-curse inflation). Score = p(make) × leave quality − scratch and loss risk. |
+| Never empty | Full stroke sweep | If no candidate pots, every direction is simulated at several speeds and spins (stage 2 only if stage 1 finds nothing, within a time budget). Anything that pots a legal ball is shown with honest odds; otherwise the best legal escape, otherwise a clearly labelled least-bad stroke (e.g. cue ball boxed in). |
 | Safeties | Sampled strokes + opponent model | Strokes over thickness × speed × spin, plus one-rail kick safeties. Each is judged for fouls and scored by the opponent's best reply from where the balls stop, then checked with Monte Carlo. A safety is always offered when the pots aren't convincing. |
-| Training | "Guess first" | You call a ball and pocket (or a safety). The engine finds the best way to play *your* call, by direct, bank, kick or combo, and ranks it against its own answer. |
-| Explanation | Claude (`claude-opus-5-5`) | Given a fact sheet the engine computed, and told to cite only those facts. Falls back to a template when there are no credentials. |
+| Training (API only for now) | Called shots | `ShotRequest.call` asks how a specific ball/pocket (or a safety) should be played and how it ranks. The UI toggle is hidden for now. |
+| Explanation | Templates (Claude optional) | Built from the engine's computed facts. Claude (`claude-opus-5-5`) is **off by default**; set `ACCUE_ENABLE_CLAUDE=1` plus an API key to opt in (paid). |
 | Safety net | Verify step | Missing balls wait in a tray beside the table: drag them on to add, drag balls off to remove, tap one to change its type or colour. If the table outline is wrong, **drag the four corners onto the cushion noses** in the photo view and re-read. |
-| Display | Fixed premium table | The 3D table is always the same (walnut / ebony / oak, four cloths). Only the balls come from your image, in the colours they actually show (duplicate colours are fine; 8-ball only needs cue / 8 / solid / stripe). |
+| Display | Fixed premium table | The 3D table is always the same (dark walnut / walnut / oak rails; red, blue, green or graphite cloth). Only the balls come from your image, in the colours they actually show (8-ball only needs cue / 8 / solid / stripe). |
 
 ## The 3D experience
 
-- **One screen:** the empty state is a slow orbit around a racked table under a lamp. Drop, paste or choose an image and it's read straight away.
-- **Editing:** balls drop onto the table. Missing balls wait in a tray: drag them on to add, off to remove, and tap a ball to change it. A "check uncertain balls" shortcut and a corner editor (for a wrong table outline) cover detection mistakes.
-- **Shots:** the camera glides behind the cue ball (or switches overhead). A 3D cue strokes in at the exact tip spot and elevation. Impacts play in slow motion with synthesized sound, and the guides glow.
-- **Training ("Guess first"):** make your own call (ball and pocket, or a safety) and see how the engine rates it against its best.
-- **Rendering:** procedural felt, wood, floor and ball textures. A lamp with emissive shades, volumetric light cones and dust, planar floor reflections, contact shadows, and bloom, depth of field, colour grading, chromatic aberration and grain. Quality adapts to the device.
+- **Look:** a bright, sunlit photo studio. A real HDRI (Poly Haven, CC0) lights the scene and supplies every reflection; rails, cloth and pocket leather use photographed PBR textures (`apps/web/public/assets`, credits in `CREDITS.md`). The cloth shader adds two-scale nap, dye mottling and the darkening under the cushion noses. Balls sit on soft contact shadows.
+- **UI:** paper and ink with an Instrument Serif display face, Geist / Geist Mono, word-by-word reveals, magnetic buttons and a cursor ring. Panels over the table are smoked translucent glass.
+- **Editing:** balls drop onto the table; missing ones wait in a tray (drag on to add, off to remove, tap to change). "Check uncertain balls" and a corner editor (for a wrong table outline) cover detection mistakes.
+- **Shots:** the camera glides behind the cue ball (or overhead). A 3D cue strokes in at the exact tip spot. The **solid white line** is the shot you play (through any rails), the **gold line** is the object ball's path, and the **dotted white line** is where the cue ball travels after contact, ending in a ring where it stops. Replays run at true physical speed; potted balls carry their momentum and drop into the pocket.
+- **Sound:** synthesized in the browser (modal ball clacks scaled by impact speed, cushion thumps, pocket rattles, cloth rolling, small-room reverb). No audio files.
+- **Performance:** renders straight to the screen with hardware MSAA (no post-processing passes); the shadow map only updates when something that casts a shadow moves. If the browser has no GPU (e.g. Chrome with hardware acceleration off), the page switches to on-demand rendering and tells the user how to turn acceleration on.
 
 ## Run it
 
@@ -67,14 +69,17 @@ Environment knobs: `ACCUE_WORKERS` (process pool size; `0` = in-process), `ACCUE
 
 ```bash
 cd services/api
-pytest -q                                              # 51 tests: physics, rules, engine (kicks, safeties, training), vision, real images, HTTP errors
+pytest -q                                              # 53 tests: physics, rules, engine (kicks, safeties, never-empty), vision, real images, HTTP errors
 python ../../eval/eval_vision.py --n 30 --view top     # accuracy on synthetic top-down scenes
 python ../../eval/eval_vision.py --n 30 --view oblique --seed 2000
 python ../../eval/eval_vision.py --n 30 --view game --seed 3000    # mobile-game screenshots
 python ../../eval/eval_vision.py --n 30 --view photo --seed 4000   # degraded "phone photo" style
 python ../../eval/real_check.py                        # hand-labelled real images in eval/real/
 python ../../eval/engine_scenarios.py                  # hard positions: kicks, combos, safeties
-python ../../eval/ui_smoke.py --out /tmp/accue-ui      # end-to-end in headless Chromium, incl. training mode
+python ../../eval/ui_smoke.py --out /tmp/accue-ui      # end-to-end in headless Chromium
+python ../../eval/never_empty.py 8                     # random layouts + absurd calls: always an answer
+python ../../eval/calibration.py 10                    # predicted make % vs an independent 200-trial measurement
+python ../../eval/fuzz_api.py                          # bad / odd images must give clean errors, never a crash
 ```
 
 Current results (CV only, Claude disabled):
@@ -87,7 +92,7 @@ Current results (CV only, Claude disabled):
 | Synthetic degraded photos (lamp pools, arms, blur) | ~78% | 2.2 | ~7 mm | 86% |
 | Real images (3, hand-labelled) | 29 / 29 balls | 2 (a player's forearm) | 0.02–0.08 ball radii | — |
 
-For scale, a ball is 57 mm across. Shot planning takes about 2–6 s per layout on a 6-core machine.
+For scale, a ball is 57 mm across. Shot planning takes about 2–15 s per layout on a 6-core machine (dense clusters with no pot can take ~30 s).
 
 ## Known limitations / next steps
 
@@ -95,7 +100,7 @@ For scale, a ball is 57 mm across. Shot planning takes about 2–6 s per layout 
   about 30 real photos and screenshots. `EDGE_RADIUS_BIAS` (used to infer table size) in particular needs
   calibrating on real data.
 - Table size inferred from ball size is weak on oblique photos, so the Verify step asks the user to confirm it.
-- Not implemented yet: jump/massé, ball-in-hand placement, kiss/carom shots, 9-ball rules (ids 0–15 are kept so
+- Not implemented yet: jump/massé, ball-in-hand placement, 9-ball rules (ids 0–15 are kept so
   9-ball's lowest-number-first rule can be added). The `RuleSet` interface and shot types leave room for them.
 - Grey cloth on a similar grey floor can fool the automatic outline; the corner editor fixes it.
 - Lens distortion isn't modelled. Phone cameras correct most of it.

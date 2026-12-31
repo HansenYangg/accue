@@ -51,7 +51,7 @@ def main():
         page.screenshot(path=str(out / "2_edit.png"), timeout=150000)
 
         page.click("text=Find the shot")
-        page.wait_for_selector(".card", timeout=90000)
+        page.wait_for_selector(".card", timeout=240000)
         time.sleep(2.5)
         page.screenshot(path=str(out / "3_shot.png"), timeout=150000)
         time.sleep(2.5)

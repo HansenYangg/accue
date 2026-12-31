@@ -1236,3 +1236,150 @@ body.software .picker {
 body.software .card {
   background: rgba(20, 18, 15, 0.8);
 }
+
+.legend {
+  display: flex;
+  gap: 14px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: rgba(247, 244, 239, 0.62);
+}
+
+.legend span {
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend i {
+  display: inline-block;
+  width: 16px;
+  height: 0;
+  border-top: 2px solid #ffffff;
+}
+
+.legend .lg-obj {
+  border-top-color: #ffc94d;
+}
+
+.legend .lg-cue {
+  border-top: 2px dotted #ffffff;
+}
+
+/* ------------------------------------------------------------------ one glass language for everything over the scene */
+
+.bar,
+.shot-list button,
+.back,
+.corner .round,
+.look-pop,
+.picker,
+.verdict,
+.pill-status,
+.sw-notice {
+  background: linear-gradient(160deg, rgba(30, 27, 23, 0.42), rgba(14, 12, 10, 0.3));
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  box-shadow: 0 18px 50px -24px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  color: #f7f4ef;
+}
+
+.shot-list button {
+  color: rgba(247, 244, 239, 0.78);
+}
+
+.shot-list button.on {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.42);
+  background: linear-gradient(160deg, rgba(40, 36, 31, 0.6), rgba(20, 18, 15, 0.46));
+}
+
+.shot-list .n,
+.shot-list .p {
+  color: rgba(247, 244, 239, 0.6);
+}
+
+.shot-list button.on .p {
+  color: #ffffff;
+}
+
+.shot-list .tag {
+  color: #ffd98a;
+  border-color: rgba(255, 217, 138, 0.4);
+}
+
+.shot-list .msg {
+  color: rgba(247, 244, 239, 0.8);
+}
+
+.bar .seg {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.bar .seg button {
+  color: rgba(247, 244, 239, 0.66);
+}
+
+.bar .seg button.on {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.bar .cta {
+  background: #ffffff;
+  color: #15130f;
+}
+
+.bar .cta:hover:not(:disabled) {
+  background: #ffffff;
+  box-shadow: 0 0 30px rgba(255, 255, 255, 0.35);
+}
+
+.back,
+.corner .round,
+.look-pop p,
+.picker-title,
+.verdict,
+.pill-status {
+  color: rgba(247, 244, 239, 0.85);
+}
+
+.back:hover,
+.corner .round:hover {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+.pk {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(247, 244, 239, 0.75);
+}
+
+.pk.on {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.5);
+}
+
+.sw.on {
+  border-color: #ffffff;
+}
+
+.dock-hint {
+  color: var(--ink-2);
+}
+
+body.software .bar,
+body.software .shot-list button,
+body.software .back,
+body.software .corner .round,
+body.software .look-pop,
+body.software .picker,
+body.software .verdict,
+body.software .pill-status,
+body.software .sw-notice {
+  background: rgba(22, 19, 16, 0.82);
+}

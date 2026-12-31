@@ -256,6 +256,62 @@ def mc_job(
             "spread": spread, "next_counts": next_counts}
 
 
+POLISH_HALF = 0.6  # degrees either side of the solved aim
+POLISH_STEP = 0.03
+POLISH_MC = 64
+
+
+def polish_job(layout: Layout, size: str, cand_dict: dict, on_table: list[int], group: str, variant: dict) -> dict:
+    """Find the full window of aim angles that pot this stroke and move the aim to its middle:
+    the most forgiving line (the secant solve stops at the first aim within tolerance, which can
+    sit near the edge of the window)."""
+    cand = _cand(cand_dict)
+    ctx = ShotContext(on_table=frozenset(on_table), player_group=PlayerGroup(group))
+    n = int(round(POLISH_HALF / POLISH_STEP))
+    ok = []
+    for k in range(-n, n + 1):
+        phi = variant["phi"] + k * POLISH_STEP
+        sim = _run(layout, size, phi, variant["v0"], variant["a"], variant["b"], variant["theta"])
+        o = RULES.judge(ctx, cand.target, cand.pocket, sim)
+        ok.append(o.target_potted and o.foul is None and o.game_result != "loss")
+    # the run of potting aims that contains (or is nearest to) the solved aim
+    runs, start = [], None
+    for i, good in enumerate(ok + [False]):
+        if good and start is None:
+            start = i
+        elif not good and start is not None:
+            runs.append((start, i - 1))
+            start = None
+    if not runs:
+        return {**variant, "window_deg": 0.0}
+    centre = n
+    lo, hi = min(runs, key=lambda r: 0 if r[0] <= centre <= r[1] else min(abs(r[0] - centre), abs(r[1] - centre)))
+    mid = (lo + hi) / 2 - n
+    return {**variant, "phi": variant["phi"] + mid * POLISH_STEP, "window_deg": round((hi - lo + 1) * POLISH_STEP, 3)}
+
+
+def polish(layout: Layout, size: str, results: list[dict], ctx: ShotContext, skill: SkillLevel) -> None:
+    """Centre each chosen stroke in its potting window, then re-estimate its odds with more samples.
+    Updates the result dicts in place."""
+    todo = [r for r in results if r.get("variant")]
+    if not todo:
+        return
+    on_table, group = sorted(ctx.on_table), ctx.player_group.value
+    polished = _map(polish_job, [(layout, size, r["candidate"], on_table, group, r["variant"]) for r in todo])
+    mc = _map(mc_job, [(layout, size, r["candidate"], on_table, group, v, skill.value,
+                        layout_seed(layout, f"polish{i}{skill.value}"), POLISH_MC) for i, (r, v) in enumerate(zip(todo, polished))])
+    for r, v, m in zip(todo, polished, mc):
+        r["variant"] = v
+        p = m["made"] / m["n"]
+        r["p_make"] = p
+        r["position_value"] = m["pos_sum"] / m["made"] if m["made"] else 0.0
+        r["scratch_risk"] = m["scratches"] / m["n"]
+        r["loss_risk"] = m["losses"] / m["n"]
+        r["cb_spread"] = m["spread"]
+        if m["next_counts"]:
+            r["next_shot"] = max(m["next_counts"], key=m["next_counts"].get)
+
+
 def _score(p_make: float, pos: float, scratch: float, loss: float) -> float:
     return p_make * (0.55 + 0.45 * pos) - 0.5 * scratch - 1.0 * loss
 

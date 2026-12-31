@@ -13,7 +13,12 @@ export class ApiError extends Error {
 async function handle<T>(res: Response): Promise<T> {
   if (res.ok) return (await res.json()) as T
   let code = 'server_error'
-  let message = `Something went wrong (${res.status}). Please try again.`
+  let message =
+    res.status === 502 || res.status === 503 || res.status === 504
+      ? "The analysis server isn't responding right now (it may be restarting). Give it a few seconds and try again."
+      : res.status === 413
+        ? 'That image is too large to upload. Try a smaller screenshot or photo.'
+        : `Something went wrong on our side (error ${res.status}). Please try again.`
   let imageIndex: number | null = null
   try {
     const body = await res.json()
@@ -28,12 +33,27 @@ async function handle<T>(res: Response): Promise<T> {
   throw new ApiError(code, message, imageIndex)
 }
 
+const TIMEOUT_MS = 180_000 // the hardest positions take ~30 s; anything near this means the server is stuck
+
 async function request<T>(input: string, init: RequestInit): Promise<T> {
+  // our own timeout, separate from the caller's cancel signal (a cancel stays a silent AbortError)
+  const timer = new AbortController()
+  const id = setTimeout(() => timer.abort(), TIMEOUT_MS)
+  const outer = init.signal
+  const onOuter = () => timer.abort()
+  outer?.addEventListener('abort', onOuter)
   let res: Response
   try {
-    res = await fetch(input, init)
-  } catch {
+    res = await fetch(input, { ...init, signal: timer.signal })
+  } catch (e) {
+    if (outer?.aborted) throw e // cancelled by the app (a newer request replaced this one)
+    if (timer.signal.aborted) {
+      throw new ApiError('timeout', 'This is taking far longer than it should, so it was stopped. Please try again; if it keeps happening, move a ball slightly.')
+    }
     throw new ApiError('offline', "Can't reach the accue server. Check your connection and try again.")
+  } finally {
+    clearTimeout(id)
+    outer?.removeEventListener('abort', onOuter)
   }
   return handle<T>(res)
 }

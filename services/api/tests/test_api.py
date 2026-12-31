@@ -48,3 +48,19 @@ def test_corners_round_trip():
 def test_not_an_image_error_shape():
     r = client.post("/api/reconstruct", files={"files": ("a.png", b"nope", "image/png")})
     assert r.status_code == 422 and r.json()["error"]["code"] == "unreadable_image"
+
+
+def test_unexpected_error_is_a_clear_json_message(monkeypatch):
+    import accue.api.main as main
+
+    def boom(_req):
+        raise RuntimeError("simulated bug")
+
+    monkeypatch.setattr(main, "plan", boom)
+    c = TestClient(app, raise_server_exceptions=False)
+    body = {"table": {"spec": {"size": "9ft"}, "player_group": "open",
+                      "balls": [{"id": 0, "x": 0.5, "y": 0.5}, {"id": 1, "x": 0.6, "y": 1.5}]}}
+    r = c.post("/api/shots", json=body)
+    assert r.status_code == 500
+    err = r.json()["error"]
+    assert err["code"] == "internal" and "try again" in err["message"].lower()

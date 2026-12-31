@@ -10,6 +10,7 @@ show *something*, honestly labelled with its odds, instead of "nothing found".
 from __future__ import annotations
 
 import math
+import time
 
 import numpy as np
 
@@ -19,12 +20,13 @@ from accue.physics.sim import SimResult, pocket_centers, simulate_shot
 from accue.engine.rules import ShotContext
 from accue.schemas import BALL_RADIUS, PlayerGroup, ShotType, SkillLevel
 
-COARSE_STEP = 1.0  # degrees
+COARSE_STEP = 1.5  # degrees (refined to FINE_STEP around anything that works)
 FINE_STEP = 0.1
 # (v0, a, b). Stage 1 is cheap and finds most things; stage 2 (more speed and spin) runs only if needed.
 STAGE1 = ((1.8, 0.0, 0.0), (3.2, 0.0, 0.0))
 STAGE2 = ((4.6, 0.0, 0.0), (3.2, 0.0, 0.3), (3.2, 0.0, -0.3), (3.2, 0.3, 0.0), (3.2, -0.3, 0.0))
 T_FINAL = 8.0  # s: pots and fouls are decided long before the balls stop
+BUDGET = 10.0  # s: soft wall-clock budget for one search (dense clusters make every simulation slow)
 MC_N = 24
 
 Layout = dict[int, tuple[float, float]]
@@ -173,8 +175,11 @@ def search(layout: Layout, size: str, ctx: ShotContext, skill: SkillLevel,
     def wanted(ps):
         return [p for p in ps if want is None or (p["target"], p["pocket"]) == want]
 
+    t0 = time.perf_counter()
     outs = sweep(STAGE1)
-    if not wanted([p for o in outs for p in o["pots"]]):
+    stage1 = time.perf_counter() - t0
+    # stage 2 costs ~2.5x stage 1; only when it fits the budget
+    if not wanted([p for o in outs for p in o["pots"]]) and stage1 * 3.5 < BUDGET:
         outs += sweep(STAGE2)
     pots = wanted([p for o in outs for p in o["pots"]])
     _LAST_HITS[:] = [h for o in outs for h in o["hits"]]
@@ -185,10 +190,11 @@ def search(layout: Layout, size: str, ctx: ShotContext, skill: SkillLevel,
         key = (p["target"], p["pocket"], p["v0"], p["a"], p["b"], round(p["phi"] / 3))
         seeds.setdefault(key, p)
     closest = min((o["closest"] for o in outs if o["closest"]), key=lambda c: c["miss"], default=None)
-    centres = list(seeds.values())[:24] or ([closest] if closest else [])
+    left = BUDGET - (time.perf_counter() - t0)
+    centres = list(seeds.values())[: (24 if left > BUDGET * 0.5 else 8 if left > 0 else 0)] or ([closest] if closest else [])
     fine_jobs = []
     for c in centres:
-        phis = [c["phi"] + k * FINE_STEP for k in range(-10, 11)]
+        phis = [c["phi"] + k * FINE_STEP for k in range(-8, 9)]
         fine_jobs.append((layout, size, on_table, group, phis, (c["v0"], c["a"], c["b"]), want))
     fine = _map(sweep_job, fine_jobs) if fine_jobs else []
     found = pots + [p for o in fine for p in o["pots"] if want is None or (p["target"], p["pocket"]) == want]
@@ -219,7 +225,7 @@ def search(layout: Layout, size: str, ctx: ShotContext, skill: SkillLevel,
         for r in runs:
             picks.append((r[len(r) // 2], r[-1]["phi"] - r[0]["phi"]))
     picks.sort(key=lambda pw: -pw[1])  # widest window of success first
-    picks = [p for p, _ in picks[:12]]
+    picks = [p for p, _ in picks[: (12 if time.perf_counter() - t0 < BUDGET else 4)]]
     scored = _map(mc_job, [(layout, size, on_table, group, p, skill.value, layout_seed(layout, f"brute{i}"))
                            for i, p in enumerate(picks)])
     scored.sort(key=lambda s: s["p_make"] * (0.55 + 0.45 * s["position_value"]) - 0.5 * s["scratch_risk"], reverse=True)

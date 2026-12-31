@@ -11,7 +11,7 @@ from accue.engine import candidates as cand_mod
 from accue.engine.cues import build_cues
 from accue.engine.rules import EightBall, ShotContext
 from accue.engine.safety import SAFETY_SPEEDS, safety_job, safety_mc_job, safety_score
-from accue.engine.search import _map, explore_all, layout_seed
+from accue.engine.search import _map, explore_all, layout_seed, polish
 from accue.physics.sim import simulate_shot
 from accue.explain import claude, templates
 from accue.explain.facts import fact_sheet, next_shot_text
@@ -32,6 +32,11 @@ RULES = EightBall()
 MAX_CANDIDATES = 12
 _CACHE: OrderedDict[str, ShotResponse] = OrderedDict()
 _CACHE_SIZE = 64
+
+
+def _u(x: float) -> float:
+    """A probability/quality for the API: rounded and clamped to [0, 1] (noise can overshoot)."""
+    return round(min(1.0, max(0.0, float(x))), 3)
 
 
 def _difficulty(p: float) -> str:
@@ -149,6 +154,10 @@ def plan(req: ShotRequest) -> ShotResponse:
     else:
         call_best = None
 
+    # precision: centre each chosen stroke in its potting window and firm up its odds
+    polish(layout, size, picked, ctx, req.skill)
+    picked.sort(key=score, reverse=True)
+
     shots: list[Shot] = []
     for r in picked:
         c, v = r["candidate"], r["variant"]
@@ -173,8 +182,8 @@ def plan(req: ShotRequest) -> ShotResponse:
                     phi_deg=round(v["phi"] % 360, 3), speed_mps=round(v["v0"], 3),
                     tip_a=v["a"], tip_b=v["b"], elevation_deg=v["theta"],
                 ),
-                cues=cues, p_make=round(r["p_make"], 3), scratch_risk=round(r["scratch_risk"], 3),
-                position_value=round(r["position_value"], 3), difficulty=_difficulty(r["p_make"]),
+                cues=cues, p_make=_u(r["p_make"]), scratch_risk=_u(r["scratch_risk"]),
+                position_value=_u(r["position_value"]), difficulty=_difficulty(r["p_make"]),
                 score=round(score(r), 4), cb_spread=[tuple(p) for p in r["cb_spread"]],
                 next_shot=r["next_shot"], outcome=outcome, trajectory=Trajectory(**traj), notes=notes,
             )
@@ -283,7 +292,7 @@ def _brute_shot(v: dict, layout, size: str, ctx: ShotContext, w: float, l: float
         rank=0, type=kind, target_ball=v["target"], pocket=v["pocket"], via_ball=via,
         aim_path=[tuple(q) for q in route],
         params=ShotParams(phi_deg=round(v["phi"] % 360, 3), speed_mps=round(v["v0"], 3), tip_a=v["a"], tip_b=v["b"], elevation_deg=0.0),
-        cues=cues, p_make=round(p, 3), scratch_risk=round(scr, 3), position_value=round(pos, 3),
+        cues=cues, p_make=_u(p), scratch_risk=_u(scr), position_value=_u(pos),
         difficulty=_difficulty(p), score=round(p * (0.55 + 0.45 * pos) - 0.5 * scr, 4),
         cb_spread=[tuple(q) for q in v["spread"]], next_shot=None, outcome=outcome,
         trajectory=Trajectory(**traj), notes=notes,
@@ -381,8 +390,8 @@ def _safety_shot(v: dict, layout, size: str, ctx: ShotContext) -> Shot:
         rank=0, type=ShotType.safety, target_ball=v["target"], pocket="",
         aim_path=[tuple(p) for p in route_pts],
         params=ShotParams(phi_deg=round(v["phi"] % 360, 3), speed_mps=round(v["v0"], 3), tip_a=v["a"], tip_b=v["b"], elevation_deg=0.0),
-        cues=cues, p_make=round(1 - v["foul_rate"], 3), scratch_risk=round(v["foul_rate"], 3),
-        position_value=round(1 - v["mean_ease"], 3), difficulty=_difficulty(1 - v["foul_rate"]),
+        cues=cues, p_make=_u(1 - v["foul_rate"]), scratch_risk=_u(v["foul_rate"]),
+        position_value=_u(1 - v["mean_ease"]), difficulty=_difficulty(1 - v["foul_rate"]),
         score=round(v["score"], 4), cb_spread=[tuple(p) for p in v["spread"]], next_shot=None,
         outcome=outcome, trajectory=Trajectory(**traj), notes=notes,
     )

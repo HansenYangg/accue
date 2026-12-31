@@ -1,10 +1,12 @@
-import { Html } from '@react-three/drei'
+import { Html, RoundedBox } from '@react-three/drei'
 import { useFrame, type ThreeEvent } from '@react-three/fiber'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { BALL_COLORS, BALL_RADIUS as R, TABLE_DIMS, ballName, type Ball, type TableSize } from '../api/types'
 import { BallShadow, baseQuat, sphere, useBallMaterial } from './Balls'
 import { usePlayback } from './playback'
+import { useStore } from '../store'
+import { CLOTHS, clothColor } from './Table'
 import { playImpact } from './sound'
 import { fromWorld, toWorld } from './coords'
 import { CUSHION_W, RAIL_W } from './Table'
@@ -163,6 +165,8 @@ export function EditLayer({ balls, size, selected, onSelect, onPlace, onRemove, 
   }, [])
 
   const selBall = selected !== null && !drag ? balls.find((b) => b.id === selected) : undefined
+  const clothKind = useStore((st) => st.look.cloth)
+  const lining = useMemo(() => clothColor(CLOTHS[clothKind].hex).multiplyScalar(0.8), [clothKind])
 
   return (
     <group>
@@ -176,10 +180,16 @@ export function EditLayer({ balls, size, selected, onSelect, onPlace, onRemove, 
       })}
 
       {/* the tray: missing balls wait here; drag them onto the cloth */}
-      <mesh position={[0, 0.0, trayZ(size)]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-        <planeGeometry args={[Math.max(0.3, tray.length * SPACING + 0.06), 0.09]} />
-        <meshStandardMaterial color="#d6cfc4" roughness={0.85} />
-      </mesh>
+      <group position={[0, 0, trayZ(size)]}>
+        {/* a lacquered wooden ball tray, lined with the table's cloth */}
+        <RoundedBox args={[Math.max(0.3, tray.length * SPACING + 0.07), 0.022, 0.1]} radius={0.01} smoothness={3} position={[0, -0.011, 0]}>
+          <meshPhysicalMaterial color="#2c1d15" roughness={0.45} clearcoat={1} clearcoatRoughness={0.1} />
+        </RoundedBox>
+        <mesh position={[0, 0.0006, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <planeGeometry args={[Math.max(0.3, tray.length * SPACING + 0.07) - 0.018, 0.082]} />
+          <meshStandardMaterial color={lining} roughness={0.95} />
+        </mesh>
+      </group>
       {tray.map((id, i) => {
         if (drag?.id === id) return null
         const p = trayPos(i, tray.length, size)

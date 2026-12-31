@@ -236,3 +236,25 @@ def test_two_rail_bank_geometry():
         assert c.type == ShotType.bank and "two-rail" in c.notes[0]
         p = c.bank_point
         assert min(abs(p[0] - g.R), abs(p[0] - (W - g.R)), abs(p[1] - g.R), abs(p[1] - (L - g.R))) < 1e-6
+
+
+def test_potted_ball_track_ends_at_the_pocket_mouth():
+    # pooltool teleports a potted ball into the pocket; that frame must not reach the replay
+    from accue.physics.sim import pocket_centers, sample_trajectory
+
+    layout = {0: (0.9, L / 2), 1: (0.4, L / 2)}
+    traj = sample_trajectory(layout, "9ft", 180.0, 2.0, 0, 0, 0)
+    tr = next(t for t in traj["tracks"] if t["id"] == 1)
+    assert tr["pocket"] == "lc"
+    x, y = tr["frames"][-1][:2]
+    pc = pocket_centers("9ft")["lc"]
+    # still on (or at the lip of) the bed, not jumped to the pocket centre
+    assert x > -0.01 and abs(y - L / 2) < 0.1
+    assert (x - pc[0]) ** 2 + (y - pc[1]) ** 2 > 0.0004
+
+
+def test_shot_probabilities_are_always_in_range():
+    resp = plan(ShotRequest(table=_scenarios()["hidden_ball"], explain=False))
+    for s in resp.shots:
+        for v in (s.p_make, s.scratch_risk, s.position_value):
+            assert 0.0 <= v <= 1.0
