@@ -16,6 +16,8 @@ elif what == "rail":
     balls._rail_ball = lambda *a: False
 elif what == "strong":
     balls.STRONG_PASS = False
+elif what in ("stick", "dedupe", "edgeband"):
+    setattr(balls, {"stick": "STICK_FILTER", "dedupe": "DEDUPE", "edgeband": "EDGE_BAND"}[what], False)
 elif what == "shaded":
     balls.SHADED_FILTER = False
 elif what == "radius_cal":

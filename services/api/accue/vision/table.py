@@ -55,18 +55,28 @@ class ClothModel:
         ua, ub = ca / chroma, cb / chroma
         along = a * ua + b * ub
         perp = np.abs(a * ub - b * ua)
+        # a lamp hotspot: clearly brighter than the felt, and as a camera channel clips the hue
+        # drifts (blue -> cyan, red -> orange); still colourful, so white/grey floors don't pass
+        hot = (
+            (L > self.mean[0] + 8) & (L < 97)
+            & (np.hypot(a, b) > 0.3 * chroma)
+            & (along > 0.2 * chroma)
+            & (perp < 1.2 * np.maximum(along, 1e-3))  # within ~50 degrees of the felt's hue
+        )
         if loose:
             # vignetting / lamp fall-off darken the cloth's edges: shading scales lightness AND
             # chroma but keeps the hue. Only used to grow a strict region (hysteresis).
-            return (
+            return hot | (
                 (along > np.maximum(4.0, 0.22 * chroma)) & (along < 1.7 * chroma)
                 & (perp < np.maximum(3.0, 0.2 * along))  # tight hue: red felt vs brown wood
-                & (L > 0.18 * self.mean[0]) & (L < 1.5 * self.mean[0] + 8)
+                & (L > 0.18 * self.mean[0]) & (L < 2.1 * self.mean[0] + 15)
             )
-        return (
+        # (upper lightness generous: a lamp hotspot is the same hue, much brighter; hue keeps
+        # floors and walls out)
+        return hot | (
             (along > 0.4 * chroma) & (along < 1.7 * chroma)
             & (perp < np.maximum(6.0, 0.35 * along))
-            & (L > 0.35 * self.mean[0]) & (L < 1.5 * self.mean[0] + 8)
+            & (L > 0.35 * self.mean[0]) & (L < 1.85 * self.mean[0] + 12)
         )
 
 
@@ -239,10 +249,19 @@ def outer_quad(region: np.ndarray, index: int) -> np.ndarray:
             "Make sure the whole table is visible and not heavily obstructed.",
             index,
         )
-    touching = [
-        i for i, (x, y) in enumerate(quad) if x <= 3 or x >= w - 4 or y <= 3 or y >= h - 4
-    ]
-    if touching or on_border > 0.25:
+    # the outline's corners are extrapolated rail intersections at the *outer* edge of the cushion
+    # tops: they can sit on or just past the frame while the playing surface (and every pocket) is
+    # in view. Only clearly-outside corners, or an outline running along the border, mean cut off.
+    mx, my = 0.04 * w, 0.04 * h
+    outside = [i for i, (x, y) in enumerate(quad) if x < -mx or x > w - 1 + mx or y < -my or y > h - 1 + my]
+
+    def side(p) -> str | None:
+        x, y = p
+        return "l" if x <= 4 else "r" if x >= w - 5 else "t" if y <= 4 else "b" if y >= h - 5 else None
+
+    # a whole table edge running along the frame means the frame cut the table there
+    along_border = any(side(quad[i]) is not None and side(quad[i]) == side(quad[(i + 1) % 4]) for i in range(4))
+    if outside or along_border or on_border > 0.3:
         raise VisionError(
             "table_cut_off",
             f"The table is cut off in image {index + 1}. All four corners and six pockets must be in frame.",
@@ -404,8 +423,14 @@ def _estimate_focal(H_ref2img: np.ndarray, img_w: int, img_h: int) -> float | No
         if f2 > 0:
             cands.append(math.sqrt(f2))
     size = max(img_w, img_h)
-    good = [f for f in cands if 0.4 * size < f < 4.0 * size]
-    return float(np.median(good)) if good else None
+    # The constraint assumes the optical centre is the image centre, which breaks for cropped photos
+    # (and is ill-conditioned for gentle views): the same scene cropped two ways gave 2.4x and 0.64x.
+    # Real phone/camera photos sit around 0.5-1.3x the long side; outside that, use a typical lens.
+    TYPICAL = 0.8
+    good = [f for f in cands if 0.5 * size <= f <= 1.3 * size]
+    if not good:
+        return TYPICAL * size
+    return float(min(good, key=lambda f: abs(f / size - TYPICAL)))
 
 
 def _camera_from_h(H_ref2img: np.ndarray, f: float, img_w: int, img_h: int) -> Camera:

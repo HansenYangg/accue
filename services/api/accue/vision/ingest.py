@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover
     pass
 
 WORK_LONG_EDGE = 2000
-MIN_SHORT_EDGE = 320
+MIN_SHORT_EDGE = 240  # smaller still reads (balls ~4 px); below this a ball is a handful of pixels
 _FOCAL_35MM_TAG = 0xA405
 _EXIF_IFD = 0x8769
 _MAKE_TAG = 0x010F

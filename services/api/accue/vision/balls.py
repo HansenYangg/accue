@@ -52,6 +52,9 @@ def _play_box(geo: ImageGeometry) -> tuple[int, int, int, int]:
     return int(max(0, u0)), int(max(0, v0)), int(min(W, u1)), int(min(H, v1))
 
 
+STICK_FILTER = True
+DEDUPE = True
+EDGE_BAND = True
 STRONG_PASS = True  # high-threshold candidates for balls touching a cushion
 SHADED_FILTER = True  # drop shaded-cushion blobs next to rails
 TRACE: list | None = None  # set to [] to record (stage, image positions) for debugging (eval/)
@@ -154,7 +157,7 @@ def detect(bgr: np.ndarray, geo: ImageGeometry, cloth: ClothModel) -> list[Detec
         # strong, clean blobs, which can't be cushion strips)
         p = Tn_inv @ [c[0], c[1], 1.0]
         x, y = p[0] / p[2], p[1] / p[2]
-        slack = 2.2 * R if c[3] == "strong" else 1.2 * R
+        slack = 2.2 * R if c[3] == "strong" else 1.7 * R
         return min(x - R, geo.width - R - x, y - R, geo.length - R - y) < slack
 
     for v_, u_ in zip(*np.nonzero(peaks_hi)) if STRONG_PASS else ():
@@ -168,7 +171,7 @@ def detect(bgr: np.ndarray, geo: ImageGeometry, cloth: ClothModel) -> list[Detec
     centers = [c for c in centers if not _is_overlay_ring(c, dist, L, r_px)]
     _trace("after rings", _img(centers))
     centers = _drop_intruders(centers, mask, r_px, (u0, v0, u1, v1), crisp=geo.camera is None, near_rail=near_rail,
-                              mask_hi=mask_hi)
+                              mask_hi=mask_hi, edge_band=int(0.035 * s + 0.25 * r_px) if EDGE_BAND else 0)
     # a strong candidate and the drifted peak of the same merged blob: keep the strong one
     strong = [c for c in centers if c[3] == "strong"]
     centers = [c for c in centers if c[3] == "strong" or all((c[0] - s_[0]) ** 2 + (c[1] - s_[1]) ** 2 > (1.6 * r_px) ** 2 for s_ in strong)]
@@ -230,6 +233,35 @@ def detect(bgr: np.ndarray, geo: ImageGeometry, cloth: ClothModel) -> list[Detec
         )
 
     _trace("refined", [d.img_uv for d in dets])
+    # A cue stick lying across the cloth: its blob often merges with the player's arm, so the
+    # "long and thin" blob test misses it. Locally, though, a stick is a band, a ball is round.
+    # (Away from rails only: a ball touching a cushion also sits on a band.)
+    def stick_like(d) -> bool:
+        if min(d.xy[0] - R, geo.width - R - d.xy[0], d.xy[1] - R, geo.length - R - d.xy[1]) < 1.5 * R:
+            return False
+        p = T @ [d.xy[0], d.xy[1], 1.0]
+        u, v = p[0] / p[2], p[1] / p[2]
+        yy, xx = _disc(mask.shape, u, v, 1.8 * r_px)
+        on = mask[yy, xx] > 0
+        if on.sum() < 10:
+            return False
+        pts = np.c_[xx[on], yy[on]].astype(np.float64)
+        ev, vec = np.linalg.eigh(np.cov(pts.T))
+        if not (ev[1] / max(ev[0], 1e-6) > 3.2 and on.mean() < 0.75):
+            return False  # round enough: a ball
+        # elongated: a stick runs straight through and keeps going on BOTH sides; a pair of touching
+        # balls stops just past the second ball on one side
+        ax = vec[:, 1]
+
+        def continues(sign: int) -> bool:
+            cu, cv = u + sign * 3.2 * r_px * ax[0], v + sign * 3.2 * r_px * ax[1]
+            yy2, xx2 = _disc(mask.shape, cu, cv, 0.5 * r_px)
+            return len(xx2) > 0 and float(np.mean(mask[yy2, xx2] > 0)) > 0.4
+        return continues(1) and continues(-1)
+    if STICK_FILTER:
+        dets = [d for d in dets if not stick_like(d)]
+    _trace("stick", [d.img_uv for d in dets])
+
     # keep only balls whose centre is on the playing surface
     w, l = geo.width, geo.length
     tol = 0.03
@@ -321,8 +353,17 @@ def detect(bgr: np.ndarray, geo: ImageGeometry, cloth: ClothModel) -> list[Detec
                     d.crop = _crop(bgr, np.asarray(d.img_uv), d.img_radius)
     for d in dets:  # clamp tiny overshoots from noise onto the legal area
         d.xy = (min(max(d.xy[0], R), w - R), min(max(d.xy[1], R), l - R))
-    dets.sort(key=lambda d: -d.strength)
-    return dets
+    # Two real balls can't overlap (touching centres are 2 radii apart): detections closer than
+    # that are the same ball found by two detectors. Keep the most complete one (an offset
+    # fragment of a ball measures smaller), then the circle-fitted, then the stronger.
+    dets.sort(key=lambda d: (-round(d.img_radius, 1), -int(d.fitted), -d.strength))
+    kept: list[Detection] = []
+    for d in dets:
+        if not DEDUPE or all(math.hypot(d.img_uv[0] - k.img_uv[0], d.img_uv[1] - k.img_uv[1]) > 1.3 * max(d.img_radius, k.img_radius) for k in kept):
+            kept.append(d)
+    _trace("dedupe", [d.img_uv for d in kept])
+    kept.sort(key=lambda d: -d.strength)
+    return kept
 
 
 def _local_cloth_distance(rect: np.ndarray, lab: np.ndarray, r_px: float, play: np.ndarray, cloth: ClothModel,
@@ -389,15 +430,27 @@ def _is_overlay_ring(c, dist: np.ndarray, L: np.ndarray, r_px: float) -> bool:
 
 
 def _drop_intruders(centers, mask: np.ndarray, r_px: float, box: tuple[int, int, int, int], crisp: bool = False,
-                    near_rail=None, mask_hi: np.ndarray | None = None):
+                    near_rail=None, mask_hi: np.ndarray | None = None, edge_band: int = 0):
     """Hands, arms, cue sticks and game cue graphics: big or long non-cloth blobs, often
     entering from the table edge. Peaks inside such a blob are dropped unless they are
     themselves clearly a ball (round, and mostly surrounded by cloth), e.g. the cue ball
     touching the cue tip."""
     k = max(3, int(1.2 * r_px)) | 1
-    fat = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    # Shaded cushion faces form a ring of "not cloth" along the rails (in the top-down view they
+    # project a little inside the nose). Ignore that band when judging blobs, or every ball near a
+    # rail joins one giant edge-touching blob and looks like an intruder. Real intruders (arms,
+    # sticks) reach far beyond it.
+    mask_c = mask
+    if edge_band > 0:
+        mask_c = mask.copy()
+        x0, y0, x1, y1 = box
+        mask_c[y0 : y0 + edge_band, :] = 0
+        mask_c[max(y0, y1 - edge_band) : y1, :] = 0
+        mask_c[:, x0 : x0 + edge_band] = 0
+        mask_c[:, max(x0, x1 - edge_band) : x1] = 0
+    fat = cv2.morphologyEx(mask_c, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
     n, lbl, stats, _ = cv2.connectedComponentsWithStats(fat, 8)
-    nf, lbl_full, stats_full, _ = cv2.connectedComponentsWithStats(mask, 8)
+    nf, lbl_full, stats_full, _ = cv2.connectedComponentsWithStats(mask_c, 8)
     ball_area = np.pi * r_px * r_px
     members: dict[int, list[int]] = {}
     for i, (u, v, _, _) in enumerate(centers):
