@@ -1,0 +1,12 @@
+{
+ "note": "same position as garage_red, higher resolution and wider crop; pixel centres; balls in pockets excluded",
+ "balls": [
+  {"u": 475, "v": 497, "kind": "cue", "color": null},
+  {"u": 549, "v": 198, "kind": "8", "color": null},
+  {"u": 478, "v": 214, "kind": "stripe", "color": ["blue", "purple"]},
+  {"u": 700, "v": 389, "kind": "stripe", "color": ["maroon", "red"]},
+  {"u": 802, "v": 315, "kind": "solid", "color": ["maroon", "red"]},
+  {"u": 1018, "v": 419, "kind": "stripe", "color": ["orange", "red"]},
+  {"u": 980, "v": 548, "kind": "stripe", "color": ["red", "orange"]}
+ ]
+}

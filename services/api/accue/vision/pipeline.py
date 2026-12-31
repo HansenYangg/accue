@@ -14,7 +14,7 @@ from accue.schemas import BALL_RADIUS, TABLE_DIMENSIONS, Ball, BallFlag, PlayerG
 from accue.vision import balls as balls_mod
 from accue.vision import claude_vision, identify
 from accue.vision.errors import VisionError
-from accue.vision.fuse import Obs, fuse, separate_overlaps
+from accue.vision.fuse import _rot180, Obs, fuse, separate_overlaps
 from accue.vision.ingest import LoadedImage, load
 from accue.vision.table import ImageGeometry, cloth_region, fit_cloth, fit_geometry, outer_quad, outer_quad_from_play, to_lab
 
@@ -100,6 +100,34 @@ def _locate_table(img: LoadedImage):
         raise
 
 
+def _upside_down(geo: ImageGeometry) -> bool:
+    """True if, in this image, the table's +x points up the image and +y points left: the layout
+    would appear rotated 180 degrees relative to the photo."""
+    w, l = geo.width, geo.length
+    pts = np.array([[w, l / 2], [0.0, l / 2], [w / 2, l], [w / 2, 0.0]])
+    uv = balls_mod._apply(geo.H_ref2img, pts)
+    down = uv[0] - uv[1]   # image direction of table +x
+    right = uv[2] - uv[3]  # image direction of table +y
+    return float(down[1] + right[0]) < 0
+
+
+def _rectilinear(quad: np.ndarray, tol_deg: float = 6.0, tol_ratio: float = 0.9) -> bool:
+    """Opposite sides about equal and corners about square: a top-down, distortion-free view."""
+    q = np.asarray(quad, np.float64).reshape(4, 2)
+    sides = [np.linalg.norm(q[(i + 1) % 4] - q[i]) for i in range(4)]
+    for i in (0, 1):
+        a, b = sides[i], sides[i + 2]
+        if min(a, b) / max(a, b, 1e-9) < tol_ratio:
+            return False
+    for i in range(4):
+        u = q[(i + 1) % 4] - q[i]
+        v = q[i - 1] - q[i]
+        cos = abs(float(u @ v)) / max(1e-9, np.linalg.norm(u) * np.linalg.norm(v))
+        if cos > np.sin(np.radians(tol_deg)):
+            return False
+    return True
+
+
 def _analyse(img: LoadedImage, corners: list | None = None) -> tuple[ImageResult, list[Obs], ImageGeometry, float]:
     if corners is not None:
         # the user placed the playing-surface corners: trust them over our outline fit
@@ -110,7 +138,9 @@ def _analyse(img: LoadedImage, corners: list | None = None) -> tuple[ImageResult
     else:
         quad, cloth = _locate_table(img)
     manual = corners is not None
-    orthographic = img.likely_screenshot
+    # a flat (orthographic) view only if the file looks like a screenshot AND the table outline is
+    # actually rectangular: a trapezoid means perspective (a photo, a screenshot of a photo, a 3D game)
+    orthographic = img.likely_screenshot and _rectilinear(quad)
     geo = fit_geometry(img.bgr, img.index, TableSize.nine, img.focal_px, orthographic, quad=quad, cloth=cloth, refine_nose=not manual)
     dets = balls_mod.detect(img.bgr, geo, cloth)
     ratio, size_conf = balls_mod.infer_size(dets, geo)
@@ -216,6 +246,13 @@ def reconstruct(blobs: list[bytes], corners: list | None = None) -> ReconstructR
         keep = [i for i, g in enumerate(geos) if g.size == size]
         per_obs = [per_obs[i] for i in keep]
     w, l = TABLE_DIMENSIONS[size]
+
+    # A table looks the same turned around, so the image alone leaves a 180-degree ambiguity in the
+    # table frame. Pick the one that matches the photo: the rail nearest the camera at the bottom of
+    # the screen and the photo's left on the left (screen down = table +x, screen right = +y).
+    g0 = geos[0]
+    if _upside_down(g0):
+        per_obs[0] = [_rot180(o, g0.width, g0.length) for o in per_obs[0]]
 
     fused = fuse(per_obs, w, l)
     ok_results = [r for r in results if r.ok]

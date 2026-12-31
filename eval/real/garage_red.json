@@ -1,0 +1,12 @@
+{
+ "note": "user photo (garage, warm light, red cloth, strong perspective); pixel centres; balls in pockets excluded",
+ "balls": [
+  {"u": 416, "v": 398, "kind": "cue", "color": null},
+  {"u": 485, "v": 119, "kind": "8", "color": null},
+  {"u": 418, "v": 134, "kind": "stripe", "color": ["blue", "purple"]},
+  {"u": 624, "v": 296, "kind": "stripe", "color": ["maroon", "red"]},
+  {"u": 718, "v": 228, "kind": "solid", "color": ["maroon", "red"]},
+  {"u": 919, "v": 325, "kind": "stripe", "color": ["orange", "red"]},
+  {"u": 885, "v": 443, "kind": "stripe", "color": ["red", "orange"]}
+ ]
+}

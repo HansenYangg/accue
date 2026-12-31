@@ -13,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import cv2
+import math
+
 import numpy as np
 
 from accue.physics.sim import pocket_centers, pocket_radii
@@ -50,6 +52,16 @@ def _play_box(geo: ImageGeometry) -> tuple[int, int, int, int]:
     return int(max(0, u0)), int(max(0, v0)), int(min(W, u1)), int(min(H, v1))
 
 
+STRONG_PASS = True  # high-threshold candidates for balls touching a cushion
+SHADED_FILTER = True  # drop shaded-cushion blobs next to rails
+TRACE: list | None = None  # set to [] to record (stage, image positions) for debugging (eval/)
+
+
+def _trace(stage: str, pts) -> None:
+    if TRACE is not None:
+        TRACE.append((stage, [tuple(round(float(c), 1) for c in p) for p in pts]))
+
+
 def detect(bgr: np.ndarray, geo: ImageGeometry, cloth: ClothModel) -> list[Detection]:
     rect = geo.rectify(bgr)
     lab = to_lab(rect)
@@ -60,6 +72,11 @@ def detect(bgr: np.ndarray, geo: ImageGeometry, cloth: ClothModel) -> list[Detec
     play = np.zeros(lab.shape[:2], np.uint8)
     play[v0:v1, u0:u1] = 1
     dist = _local_cloth_distance(rect, lab, r_px, play > 0, cloth)
+    # Balls cover a few percent of the cloth at most. If far more reads as "not cloth", the global
+    # cloth model doesn't fit this felt's lighting (one end lit differently): go local.
+    if play.any() and float(np.mean(dist[play > 0] > 4.0)) > 0.12:
+        dist = _local_cloth_distance(rect, lab, r_px, play > 0, cloth, force=True)
+        LAST_LIGHT_VARIATION[0] = max(LAST_LIGHT_VARIATION[0], LOCAL_LIGHT_THRESHOLD)  # treat as uneven light
 
     mask = ((dist > 4.0) & (play > 0)).astype(np.uint8) * 255
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
@@ -86,6 +103,13 @@ def detect(bgr: np.ndarray, geo: ImageGeometry, cloth: ClothModel) -> list[Detec
             centers.append((u, v, val, "colour"))
             acc = np.vstack([acc, [u, v]])
 
+    # Strongly off-cloth balls (black, white, blue on red...) as clean blobs from a high threshold:
+    # a ball touching a shaded cushion merges with it in the normal mask, and the merged blob's peak
+    # drifts onto the cushion. Shaded felt never gets this far from the cloth colour.
+    mask_hi = ((dist > 14.0) & (play > 0)).astype(np.uint8) * 255
+    mask_hi = cv2.morphologyEx(mask_hi, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    dt_hi = cv2.distanceTransform(mask_hi, cv2.DIST_L2, 5)
+    peaks_hi = (dt_hi == cv2.dilate(dt_hi, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))) & (dt_hi >= 0.6 * r_px) & (dt_hi <= 1.3 * r_px)
     # Edge detectors for low-contrast balls (green 6 on green cloth, blue 2 on blue cloth):
     # Hough circles on brightness AND on the cloth-distance map (which shows any hue shift).
     gray = cv2.GaussianBlur(cv2.cvtColor(rect, cv2.COLOR_BGR2GRAY), (0, 0), 1.0)
@@ -113,8 +137,42 @@ def detect(bgr: np.ndarray, geo: ImageGeometry, cloth: ClothModel) -> list[Detec
             continue
         centers.append((float(u), float(v), float(rr), "edge"))
 
+    def _img(cs):
+        Tq, _ = geo.rect_transform()
+        Tqi = np.linalg.inv(Tq)
+        out = []
+        for c in cs:
+            p = Tqi @ [c[0], c[1], 1.0]
+            out.append(_apply(geo.H_ref2img, np.array([[p[0] / p[2], p[1] / p[2]]]))[0])
+        return out
+    _trace("candidates", _img(centers))
+    Tn, _ = geo.rect_transform()
+    Tn_inv = np.linalg.inv(Tn)
+
+    def near_rail(c) -> bool:
+        # a frozen ball's centre sits one radius off the cushion nose; allow some slack (more for
+        # strong, clean blobs, which can't be cushion strips)
+        p = Tn_inv @ [c[0], c[1], 1.0]
+        x, y = p[0] / p[2], p[1] / p[2]
+        slack = 2.2 * R if c[3] == "strong" else 1.2 * R
+        return min(x - R, geo.width - R - x, y - R, geo.length - R - y) < slack
+
+    for v_, u_ in zip(*np.nonzero(peaks_hi)) if STRONG_PASS else ():
+        u, v = float(u_), float(v_)
+        c_ = (u, v, float(dt_hi[v_, u_]), "strong")
+        # added after the edge pass (so it never blocks an edge detection) and only next to a rail
+        if near_rail(c_) and all((u - cu) ** 2 + (v - cv) ** 2 > (0.8 * r_px) ** 2 for cu, cv, _, _ in centers):
+            centers.append(c_)
+
+
     centers = [c for c in centers if not _is_overlay_ring(c, dist, L, r_px)]
-    centers = _drop_intruders(centers, mask, r_px, (u0, v0, u1, v1), crisp=geo.camera is None)
+    _trace("after rings", _img(centers))
+    centers = _drop_intruders(centers, mask, r_px, (u0, v0, u1, v1), crisp=geo.camera is None, near_rail=near_rail,
+                              mask_hi=mask_hi)
+    # a strong candidate and the drifted peak of the same merged blob: keep the strong one
+    strong = [c for c in centers if c[3] == "strong"]
+    centers = [c for c in centers if c[3] == "strong" or all((c[0] - s_[0]) ** 2 + (c[1] - s_[1]) ** 2 > (1.6 * r_px) ** 2 for s_ in strong)]
+    _trace("after rings/intruders", _img(centers))
 
     # the true playing surface (nose to nose), for "is this blob on the cushion line?"
     Tp, _ = geo.rect_transform()
@@ -171,25 +229,32 @@ def detect(bgr: np.ndarray, geo: ImageGeometry, cloth: ClothModel) -> list[Detec
             )
         )
 
+    _trace("refined", [d.img_uv for d in dets])
     # keep only balls whose centre is on the playing surface
     w, l = geo.width, geo.length
     tol = 0.03
     dets = [d for d in dets if R - tol <= d.xy[0] <= w - R + tol and R - tol <= d.xy[1] <= l - R + tol]
+    _trace('on surface', [d.img_uv for d in dets])
     # beyond the nose line only solid, ball-shaped blobs count (not net/diamond graphics)
     dets = [d for d in dets if (R <= d.xy[0] <= w - R and R <= d.xy[1] <= l - R) or d.strength >= 0.75]
+    _trace('beyond nose', [d.img_uv for d in dets])
     # a dark blob deep inside a pocket is the hole itself, not a ball in the jaws
     pk = pocket_centers(geo.size.value)
     pr = pocket_radii(geo.size.value)
     dets = [d for d in dets if all(np.hypot(d.xy[0] - c[0], d.xy[1] - c[1]) > 0.6 * pr[k] for k, c in pk.items())]
+    _trace('pocket hole', [d.img_uv for d in dets])
     # near a pocket, only round blobs mostly surrounded by cloth are balls (liners, nets and
     # the hole itself always run into the rail)
     def near_pocket(d):
         return any(np.hypot(d.xy[0] - c[0], d.xy[1] - c[1]) < pr[k] + 1.2 * R for k, c in pk.items())
     dets = [d for d in dets if not near_pocket(d) or d.isolated]
+    _trace('near pocket', [d.img_uv for d in dets])
     # a ball's centre is >= 1 radius inside the nose, so at most ~30% of its ring is off-table
     dets = [d for d in dets if d.off_table < 0.5]
+    _trace('off table', [d.img_uv for d in dets])
     # balls have a clean circular silhouette; rail strips, arms and gloves don't
     dets = [d for d in dets if d.fitted or d.strength >= 0.9]
+    _trace('circle fit', [d.img_uv for d in dets])
     # A ball is clearly not cloth somewhere inside: a colour, white, or black. A blob only
     # marginally off the cloth colour (a shaded cushion strip, a fold of felt) isn't a ball.
     img_lab = to_lab(bgr)
@@ -213,13 +278,55 @@ def detect(bgr: np.ndarray, geo: ImageGeometry, cloth: ClothModel) -> list[Detec
     # uneven lighting (real photos) breeds shaded-felt false blobs: be stricter there
     min_contrast = MIN_BALL_CONTRAST_UNEVEN if LAST_LIGHT_VARIATION[0] >= LOCAL_LIGHT_THRESHOLD else MIN_BALL_CONTRAST
     dets = [d for d in dets if ball_contrast(d) >= min_contrast]
+    _trace('contrast', [d.img_uv for d in dets])
+    # Next to a rail, a blob that is only *darker cloth* (the felt's own hue, nothing brighter than
+    # the felt) is the shaded cushion face, not a ball: balls differ in hue (black, blue, white) or
+    # carry bright highlights and white parts (number circles, stripe caps).
+    cloth_hue = math.atan2(float(cloth.mean[2]), float(cloth.mean[1]))
+    cloth_chroma = math.hypot(float(cloth.mean[1]), float(cloth.mean[2]))
+
+    def shaded_cushion(d) -> bool:
+        if min(d.xy[0] - R, w - R - d.xy[0], d.xy[1] - R, l - R - d.xy[1]) > 1.3 * R or cloth_chroma < 15:
+            return False
+        r = max(d.img_radius, 2.0)
+        u, v = d.img_uv
+        R2 = int(2.6 * r) + 2
+        y0, x0 = max(0, int(v) - R2), max(0, int(u) - R2)
+        win = img_lab[y0 : int(v) + R2, x0 : int(u) + R2]
+        if win.size == 0:
+            return False
+        yy, xx = np.mgrid[y0 : y0 + win.shape[0], x0 : x0 + win.shape[1]]
+        rr = np.hypot(xx - u, yy - v) / r
+        core, ann = win[rr < 0.7], win[(rr > 1.7) & (rr < 2.5)]
+        if len(core) < 6 or len(ann) < 6:
+            return False
+        a, b = float(np.median(core[:, 1])), float(np.median(core[:, 2]))
+        gap = abs((math.atan2(b, a) - cloth_hue + math.pi) % (2 * math.pi) - math.pi)
+        same_hue = gap < math.radians(25) and math.hypot(a, b) > 0.45 * cloth_chroma
+        nothing_bright = float(np.percentile(core[:, 0], 90)) <= float(np.median(ann[:, 0])) + 6
+        return same_hue and nothing_bright
+    if SHADED_FILTER:
+        dets = [d for d in dets if not shaded_cushion(d)]
+    _trace('shaded cushion', [d.img_uv for d in dets])
+    # Balls without a clean circle fit fall back on the geometry's predicted radius, which inherits
+    # any error in the estimated camera. Calibrate it on this image's well-fitted balls, so crops
+    # (and the colour read from them) don't swallow a ring of cloth.
+    ratios = [d.fit_ratio for d in dets if d.fitted and d.fit_ratio]
+    if len(ratios) >= 2:
+        k = float(np.clip(np.median(ratios), 0.6, 1.4))
+        if abs(k - 1) > 0.08:
+            for d in dets:
+                if not d.fitted:
+                    d.img_radius *= k
+                    d.crop = _crop(bgr, np.asarray(d.img_uv), d.img_radius)
     for d in dets:  # clamp tiny overshoots from noise onto the legal area
         d.xy = (min(max(d.xy[0], R), w - R), min(max(d.xy[1], R), l - R))
     dets.sort(key=lambda d: -d.strength)
     return dets
 
 
-def _local_cloth_distance(rect: np.ndarray, lab: np.ndarray, r_px: float, play: np.ndarray, cloth: ClothModel) -> np.ndarray:
+def _local_cloth_distance(rect: np.ndarray, lab: np.ndarray, r_px: float, play: np.ndarray, cloth: ClothModel,
+                          force: bool = False) -> np.ndarray:
     """Distance of every pixel from the *local* cloth colour. A large median filter removes
     balls but keeps lighting (vignetting, lamp fall-off, a player's shadow), so balls stand
     out against whatever the cloth looks like right next to them."""
@@ -237,7 +344,7 @@ def _local_cloth_distance(rect: np.ndarray, lab: np.ndarray, r_px: float, play: 
     # on evenly lit tables the global model separates balls better
     variation = float(np.std(bg_lab[..., 0][play])) if play.any() else 0.0
     LAST_LIGHT_VARIATION[0] = variation
-    if variation < LOCAL_LIGHT_THRESHOLD:
+    if variation < LOCAL_LIGHT_THRESHOLD and not force:
         return cloth.distance(lab)
     d = lab - bg_lab
     sel = play & (np.abs(d).sum(-1) < 12)
@@ -281,7 +388,8 @@ def _is_overlay_ring(c, dist: np.ndarray, L: np.ndarray, r_px: float) -> bool:
     return bool(np.mean(dist[core] < 2.5) > 0.6)
 
 
-def _drop_intruders(centers, mask: np.ndarray, r_px: float, box: tuple[int, int, int, int], crisp: bool = False):
+def _drop_intruders(centers, mask: np.ndarray, r_px: float, box: tuple[int, int, int, int], crisp: bool = False,
+                    near_rail=None, mask_hi: np.ndarray | None = None):
     """Hands, arms, cue sticks and game cue graphics: big or long non-cloth blobs, often
     entering from the table edge. Peaks inside such a blob are dropped unless they are
     themselves clearly a ball (round, and mostly surrounded by cloth), e.g. the cue ball
@@ -305,6 +413,8 @@ def _drop_intruders(centers, mask: np.ndarray, r_px: float, box: tuple[int, int,
             suspect.update(idx)
     # long thin blobs (a cue stick lying on the cloth); shape measured once per blob
     long_thin: dict[int, bool] = {}
+    hugs: dict[int, bool] = {}
+    crossing: set[int] = set()
     for i, (u, v, _, _) in enumerate(centers):
         j = int(lbl_full[min(lbl_full.shape[0] - 1, int(v)), min(lbl_full.shape[1] - 1, int(u))])
         if j <= 0:
@@ -317,14 +427,42 @@ def _drop_intruders(centers, mask: np.ndarray, r_px: float, box: tuple[int, int,
                 ys, xs = np.nonzero(lbl_full[y : y + ch, x : x + cw] == j)
                 (_, _), (a, b), _ = cv2.minAreaRect(np.c_[xs, ys].astype(np.float32))
                 long_thin[j] = bool(max(a, b) > 5 * r_px and max(a, b) / max(min(a, b), 1) > 3.5)
+                # a strip hugging the table edge is a shaded cushion (balls frozen to it are real);
+                # one crossing the cloth is a cue stick or an arm
+                band = 3.5 * r_px
+                hugs[j] = bool((cw >= ch and (y - box[1] < band or box[3] - (y + ch) < band))
+                               or (ch > cw and (x - box[0] < band or box[2] - (x + cw) < band)))
         if long_thin[j]:
             suspect.add(i)
+            if not hugs.get(j, False):
+                crossing.add(i)
     keep = []
     for i, c in enumerate(centers):
-        if i in suspect and not _isolated_ball(c, mask, r_px):
+        rail_ok = near_rail is not None and near_rail(c) and i not in crossing and _rail_ball(c, mask, r_px)
+        if c[3] == "strong" and mask_hi is not None:
+            # only for balls touching a cushion (mid-table balls separate fine in the normal mask);
+            # judged on its own clean blob, and never part of a cue stick crossing the cloth
+            if near_rail is not None and near_rail(c) and i not in crossing and _isolated_ball(c, mask_hi, r_px):
+                keep.append(c)
+            continue
+        if i in suspect and not _isolated_ball(c, mask, r_px) and not rail_ok:
             continue
         keep.append(c)
     return keep
+
+
+def _rail_ball(c, mask: np.ndarray, r_px: float) -> bool:
+    """A ball frozen to a cushion: its blob merges with the cushion's shading strip, so it looks
+    like an edge-touching intruder and isn't surrounded by cloth. It still has a ball-sized round
+    core (not fat like a hand, not thin like a strip) and cloth around a good part of it."""
+    if c[3] != "colour":
+        return False
+    val = c[2]  # distance-transform peak: the blob's inscribed radius here
+    if not (0.75 * r_px <= val <= 1.5 * r_px):  # merged with a cushion strip it reads fat
+        return False
+    filled, cloth, _ = _ring_stats(c, mask, r_px)
+    # (cushion-strip points also get here; the shaded-cushion check at the end removes those)
+    return bool(filled > 0.9 and cloth > 0.28)
 
 
 def _ring_stats(c, mask: np.ndarray, r_px: float, play: np.ndarray | None = None) -> tuple[float, float, float]:

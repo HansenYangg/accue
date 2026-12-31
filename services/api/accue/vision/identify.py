@@ -46,6 +46,7 @@ class Features:
     color_lab: np.ndarray | None
     color_probs: dict[int, float]
     core_white: float = 0.0  # share of the centre that is white: a solid's number circle
+    mid_white: float = 0.0  # share of the band between centre and rim that is white (stripe caps seen face-on)
 
 
 def _white(lab: np.ndarray) -> np.ndarray:
@@ -56,20 +57,71 @@ def _white(lab: np.ndarray) -> np.ndarray:
     return ((chroma < 20) & (lab[..., 0] > 40)) | ((chroma < 32) & (lab[..., 0] > 70))
 
 
-def features(det: Detection, cloth: ClothModel | None = None) -> Features:
-    if det.crop is None or det.crop.size == 0:
-        return Features(0, 0, 0, None, {k: 1 / 7 for k in _REF_LAB})
+def _crop_lab(det: Detection) -> tuple[np.ndarray, np.ndarray]:
     crop = cv2.cvtColor(det.crop.astype(np.float32) / 255.0, cv2.COLOR_BGR2LAB)
     h, w = crop.shape[:2]
     yy, xx = np.mgrid[0:h, 0:w]
     rr = np.hypot(xx - w / 2 + 0.5, yy - h / 2 + 0.5) / (det.img_radius + 1e-6)
-    inside = rr < 0.92
+    return crop, rr
+
+
+def illuminant_cast(dets: list[Detection]) -> tuple[float, float, float] | None:
+    """(a*, b*, L) tint of the room light, or None when the light is about neutral.
+
+    The white parts of balls (cue ball, stripe caps, number circles) are the brightest areas on
+    any ball, so the least-coloured ball highlight in the image shows the light's colour. Warm
+    bulbs make every white read as cream (b* of +30..+45), which otherwise fails the white test:
+    the cue ball looks yellow and every stripe looks solid."""
+    best = None
+    for d in dets:
+        if d.crop is None or d.crop.size == 0:
+            continue
+        crop, rr = _crop_lab(d)
+        px = crop[rr < 0.85]
+        if len(px) < 20 or float(np.median(px[:, 0])) < 45:
+            continue  # a dark ball's only bright pixels are specular glints, not a white surface
+        px = px[px[:, 0] < 97]  # clipped highlights read neutral whatever the light's colour
+        if len(px) < 20:
+            continue
+        hi = px[px[:, 0] >= np.quantile(px[:, 0], 0.85)]
+        a, b, L = float(np.median(hi[:, 1])), float(np.median(hi[:, 2])), float(np.median(hi[:, 0]))
+        if L < 55:
+            continue  # not a white surface
+        c = math.hypot(a, b)
+        if best is None or c < best[0]:
+            best = (c, a, b, L)
+    # mild tints are just cloth reflections in the cue ball; a real light cast is strong (warm bulbs 25-45)
+    if best is None or best[0] < 18 or best[0] > 50:
+        return None
+    a, b = best[1], best[2]
+    # real light sources sit near the black-body locus: warm = yellow-orange (a* slightly positive),
+    # cool daylight = bluish. A greenish-yellow "white" is a yellow ball's highlight, not the light.
+    plausible = (b > 0 and -0.15 * b <= a <= 0.45 * b) or (b < 0 and abs(a) <= 8.0)
+    return (a, b, best[3]) if plausible else None
+
+
+def features(det: Detection, cloth: ClothModel | None = None, cast: tuple[float, float, float] | None = None) -> Features:
+    if det.crop is None or det.crop.size == 0:
+        return Features(0, 0, 0, None, {k: 1 / 7 for k in _REF_LAB})
+    crop, rr = _crop_lab(det)
+    h, w = crop.shape[:2]
+    # cloth showing at the rim (a slightly generous radius estimate) is background, not ball:
+    # left in, it dilutes every share (a cue ball with a ring of red felt stops reading as white)
+    bg = (cloth.distance(crop) < 2.5) & (rr > 0.65) if cloth is not None else np.zeros(rr.shape, bool)
+    if cast is not None:
+        # remove the light's tint, in proportion to brightness (it's a property of the light)
+        k = np.clip(crop[..., 0] / max(cast[2], 1e-3), 0.0, 1.2)
+        crop[..., 1] -= cast[0] * k
+        crop[..., 2] -= cast[1] * k
+    inside = (rr < 0.92) & ~bg
     ring = (rr > 0.55) & inside
     wmask = _white(crop)
     white = float(wmask[inside].mean()) if inside.any() else 0.0
     ring_white = float(wmask[ring].mean()) if ring.any() else 0.0
     centre = rr < 0.45
     core_white = float(wmask[centre].mean()) if centre.any() else 0.0
+    mid = (rr >= 0.45) & inside
+    mid_white = float(wmask[mid].mean()) if mid.any() else 0.0
 
     # colour/darkness from the ball's own pixels in the image, cloth-like pixels removed
     core = rr < 0.8
@@ -77,7 +129,7 @@ def features(det: Detection, cloth: ClothModel | None = None) -> Features:
     if cloth is not None and len(px):
         px = px[cloth.distance(px[None])[0] > 3.0]
     if len(px) < 10:
-        return Features(white, ring_white, 0, None, {k: 1 / 7 for k in _REF_LAB}, core_white)
+        return Features(white, ring_white, 0, None, {k: 1 / 7 for k in _REF_LAB}, core_white, mid_white)
     L, a, b = px[:, 0], px[:, 1], px[:, 2]
     chroma = np.hypot(a, b)
     is_dark = ((chroma < 16) & (L < 38)) | ((chroma < 26) & (L < 24))  # dark grey 8s, tinted blacks
@@ -94,7 +146,7 @@ def features(det: Detection, cloth: ClothModel | None = None) -> Features:
         m = max(logits.values())
         z = sum(math.exp(v - m) for v in logits.values())
         probs = {k: math.exp(v - m) / z for k, v in logits.items()}
-    return Features(white, ring_white, dark, color_lab, probs, core_white)
+    return Features(white, ring_white, dark, color_lab, probs, core_white, mid_white)
 
 
 def type_probs(f: Features) -> dict[str, float]:
@@ -133,8 +185,9 @@ def likelihoods(dets: list[Detection], cloth: ClothModel | None = None) -> np.nd
         return np.zeros((0, 16))
     M = np.zeros((len(dets), 16))
     LAST_FEATURES.clear()
+    cast = illuminant_cast(dets)
     for i, d in enumerate(dets):
-        f = features(d, cloth)
+        f = features(d, cloth, cast)
         LAST_FEATURES.append(f)
         tp = type_probs(f)
         M[i, 0] = tp["cue"]
@@ -142,7 +195,33 @@ def likelihoods(dets: list[Detection], cloth: ClothModel | None = None) -> np.nd
         for k in range(1, 8):
             M[i, k] = tp["solid"] * f.color_probs[k]
             M[i, k + 8] = tp["stripe"] * f.color_probs[k]
+    _rescue_cue(M, cloth)
     return M
+
+
+def _rescue_cue(M: np.ndarray, cloth: ClothModel | None) -> None:
+    """A shiny white ball's lower half mirrors the cloth, so on bright cloth (red, green) the cue
+    ball's rim reads as coloured and it fails the plain white test. When nothing looks like a cue
+    ball, take the ball with a fully white centre, mostly white overall, whose only colour is the
+    cloth's own hue (reflections). A solid with its number up fails that: its colour is its own."""
+    if len(M) == 0 or M[:, 0].max() >= 0.3:
+        return
+    cloth_hue = math.atan2(float(cloth.mean[2]), float(cloth.mean[1])) if cloth is not None else None
+    best, best_score = -1, 0.0
+    for i, f in enumerate(LAST_FEATURES):
+        if f.core_white < 0.85 or f.white < 0.42 or f.dark > 0.2:
+            continue
+        if f.color_lab is not None and cloth_hue is not None:
+            hue = math.atan2(float(f.color_lab[2]), float(f.color_lab[1]))
+            gap = abs((hue - cloth_hue + math.pi) % (2 * math.pi) - math.pi)
+            if gap > math.radians(28):
+                continue  # its colour isn't a cloth reflection: a real coloured ball
+        score = f.white + 0.5 * f.core_white
+        if score > best_score:
+            best, best_score = i, score
+    if best >= 0:
+        row = M[best]
+        row[0] = max(row[0], 0.85 * max(row.sum(), 1e-6) / max(1e-6, 1 - 0.85))
 
 
 def assign(dets: list[Detection], M: np.ndarray) -> list[tuple[int, int, float]]:

@@ -19,6 +19,10 @@ EXPECT = {
     "360_F_201886235_UPWtcOV6Ff5R5FzODja66Wkfac9jMAgh": (13, 0, 13),
     "billiard-table-with-balls-top-view-surface-covered-with-blue-felt-with-rolling-colored-game-spheres-vector": (7, 0, 4),
     "images": (9, 2, 9),
+    # user photo: warm garage light, red cloth, strong perspective, balls frozen to the far rail
+    "garage_red": (7, 0, 7),
+    # same position, HD: the red stripe shows its band face-on and still reads as a solid
+    "garage_red_hd": (7, 0, 6),
 }
 
 

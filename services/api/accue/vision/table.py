@@ -82,6 +82,9 @@ def fit_cloth(bgr: np.ndarray, lab: np.ndarray) -> ClothModel:
     samples = win[::step, ::step].reshape(-1, 3).astype(np.float32)
     feats = samples * np.array([0.5, 1.0, 1.0], np.float32)  # lighting varies L most
     k = 5
+    # many restarts (the most compact clustering wins) make the result independent of the random
+    # start, and a fixed seed makes it exactly repeatable: the same image always reads the same way
+    cv2.setRNGSeed(20261231)
     _, labels, centers = cv2.kmeans(
         feats, k, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.5), 3, cv2.KMEANS_PP_CENTERS
     )
