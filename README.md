@@ -1,5 +1,7 @@
 # accue
 
+**Live at [www.accue.app](https://www.accue.app)**
+
 **accurate + cue.** Upload a photo or screenshot of an 8-ball game in progress. accue rebuilds the table,
 simulates thousands of strokes with real ball physics, and shows the best shots: where to aim, where to
 strike the cue ball, how hard, an animated replay, and why it's the right choice.

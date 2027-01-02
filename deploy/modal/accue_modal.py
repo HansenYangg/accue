@@ -37,7 +37,7 @@ image = (
         "NUMBA_CPU_NAME": "x86-64-v3",
         "NUMBA_CPU_FEATURES": "+64bit,+avx,+avx2,+bmi,+bmi2,+cmov,+cx16,+cx8,+f16c,+fma,+fxsr,+lzcnt,"
                               "+mmx,+movbe,+popcnt,+sse,+sse2,+sse3,+sse4.1,+sse4.2,+ssse3,+xsave",
-        "ACCUE_CORS": "https://accue.vercel.app,http://localhost:5173",
+        "ACCUE_CORS": "https://accue.app,https://www.accue.app,https://accue.vercel.app,http://localhost:5173",
         "ACCUE_CORS_REGEX": "https://accue[a-z0-9-]*[.]vercel[.]app",  # no backslashes: Modal rejects them
     })
     .run_function(_precompile)
